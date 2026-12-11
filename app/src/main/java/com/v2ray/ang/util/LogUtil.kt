@@ -27,7 +27,21 @@ object LogUtil {
 
     @Suppress("unused")
     fun refreshLogLevel() {
-        cachedMinPriority = parsePriority(MmkvManager.decodeSettingsString(AppConfig.PREF_LOGLEVEL, DEFAULT_LEVEL))
+        cachedMinPriority = parsePriority(readConfiguredLevel())
+    }
+
+    /**
+     * Reads the configured level without ever throwing.
+     *
+     * Logging must not crash the app: this runs before MMKV is initialised (Application start) and on plain JVMs
+     * where the store is unavailable, so any failure falls back to [DEFAULT_LEVEL].
+     */
+    private fun readConfiguredLevel(): String? {
+        return try {
+            MmkvManager.decodeSettingsString(AppConfig.PREF_LOGLEVEL, DEFAULT_LEVEL)
+        } catch (e: Throwable) {
+            DEFAULT_LEVEL
+        }
     }
 
     private fun minPriority(): Int {
@@ -41,7 +55,7 @@ object LogUtil {
             if (current != CACHE_UNSET) {
                 current
             } else {
-                parsePriority(MmkvManager.decodeSettingsString(AppConfig.PREF_LOGLEVEL, DEFAULT_LEVEL)).also {
+                parsePriority(readConfiguredLevel()).also {
                     cachedMinPriority = it
                 }
             }

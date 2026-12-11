@@ -12,23 +12,85 @@ object SettingsChangeManager {
     private val restartService = AtomicBoolean(false)
     private val setupGroupTab = AtomicBoolean(false)
 
-    // Keys that affect only UI behavior and do not require core service restart.
-    private val uiOnlyKeys = setOf(
-        AppConfig.PREF_CONFIRM_REMOVE,
-        AppConfig.PREF_DOUBLE_COLUMN_DISPLAY,
-        AppConfig.PREF_GROUP_ALL_DISPLAY,
-        AppConfig.PREF_LANGUAGE,
-        AppConfig.PREF_UI_MODE_NIGHT,
-        AppConfig.PREF_DYNAMIC_COLOR,
-        AppConfig.PREF_IS_BOOTED,
+    /**
+     * Keys that change the generated core configuration or the shape of the tunnel.
+     *
+     * Only these require a service restart: they are read by [com.v2ray.ang.core.CoreConfigManager],
+     * [com.v2ray.ang.core.CoreServiceManager], [com.v2ray.ang.handler.SettingsManager] or
+     * [com.v2ray.ang.service.TProxyService] while the core is running. Everything else (test URLs, update
+     * flags, geo sources, appearance, log level of the notification, ...) must not interrupt an active tunnel.
+     */
+    private val runtimeKeys = setOf(
+        AppConfig.PREF_MODE,
+        AppConfig.PREF_ROOT_MODE_ENABLE,
+        AppConfig.PREF_ROOT_LAN_SHARING,
+        AppConfig.PREF_USE_HEV_TUNNEL,
+        AppConfig.PREF_HEV_TUNNEL_LOGLEVEL,
+        AppConfig.PREF_HEV_TUNNEL_RW_TIMEOUT,
+        AppConfig.PREF_ENABLE_LOCAL_PROXY,
+        AppConfig.PREF_PROXY_SHARING,
+        AppConfig.PREF_SOCKS_PORT,
+        AppConfig.PREF_DYNAMIC_SOCKS_PORT,
+        AppConfig.PREF_SOCKS_USERNAME,
+        AppConfig.PREF_SOCKS_PASSWORD,
+        AppConfig.PREF_SOCKS_ENABLE_UDP,
+        AppConfig.PREF_APPEND_HTTP_PROXY,
+        AppConfig.PREF_PER_APP_PROXY,
+        AppConfig.PREF_PER_APP_PROXY_SET,
+        AppConfig.PREF_BYPASS_APPS,
+        AppConfig.PREF_VPN_DNS,
+        AppConfig.PREF_VPN_MTU,
+        AppConfig.PREF_VPN_BYPASS_LAN,
+        AppConfig.PREF_VPN_INTERFACE_ADDRESS_CONFIG_INDEX,
+        AppConfig.PREF_IPV6_ENABLED,
+        AppConfig.PREF_PREFER_IPV6,
+        AppConfig.PREF_SNIFFING_ENABLED,
+        AppConfig.PREF_ROUTE_ONLY_ENABLED,
+        AppConfig.PREF_LOCAL_DNS_ENABLED,
+        AppConfig.PREF_FAKE_DNS_ENABLED,
+        AppConfig.PREF_LOCAL_DNS_PORT,
+        AppConfig.PREF_REMOTE_DNS,
+        AppConfig.PREF_DOMESTIC_DNS,
+        AppConfig.PREF_DNS_HOSTS,
+        AppConfig.PREF_ROUTING_DOMAIN_STRATEGY,
+        AppConfig.PREF_ROUTING_RULESET,
+        AppConfig.PREF_MUX_ENABLED,
+        AppConfig.PREF_MUX_CONCURRENCY,
+        AppConfig.PREF_MUX_XUDP_CONCURRENCY,
+        AppConfig.PREF_MUX_XUDP_QUIC,
+        AppConfig.PREF_FRAGMENT_ENABLED,
+        AppConfig.PREF_FRAGMENT_PACKETS,
+        AppConfig.PREF_FRAGMENT_LENGTH,
+        AppConfig.PREF_FRAGMENT_INTERVAL,
+        AppConfig.PREF_FRAGMENT_MAXSPLIT,
+        AppConfig.PREF_SPEED_ENABLED,
+        AppConfig.PREF_DELAY_TEST_URL,
+        AppConfig.PREF_LOGLEVEL,
+        AppConfig.PREF_OUTBOUND_DOMAIN_RESOLVE_METHOD,
+        AppConfig.PREF_OBSERVATORY_LEAST_PING_INTERVAL,
+        AppConfig.PREF_OBSERVATORY_LEAST_LOAD_INTERVAL,
+        AppConfig.PREF_OBSERVATORY_LEAST_LOAD_METHOD,
+        AppConfig.PREF_OBSERVATORY_LEAST_LOAD_SAMPLING,
+        AppConfig.PREF_OBSERVATORY_LEAST_LOAD_TIMEOUT,
+        AppConfig.PREF_QUIC_POLICY,
+        AppConfig.PREF_TELEGRAM_ROUTING,
+        AppConfig.PREF_FRAGMENT_UDP_NOISE,
+        AppConfig.PREF_TCP_KEEPALIVE_IDLE,
+        AppConfig.PREF_TCP_KEEPALIVE_INTERVAL,
+        AppConfig.PREF_TCP_FAST_OPEN,
+        AppConfig.PREF_CONN_IDLE,
+        AppConfig.PREF_GRPC_IDLE_TIMEOUT,
+        AppConfig.PREF_GRPC_HEALTH_TIMEOUT,
+        AppConfig.PREF_LEGACY_CUSTOM_VLESS,
     )
 
     /**
      * Called when a setting value changes.
-     * Triggers service restart if the key is not UI-only, and always refreshes UI tabs.
+     *
+     * Triggers a service restart only for keys that affect the running core, and always refreshes the UI tabs.
      */
     fun notifySettingChanged(key: String) {
-        if (key !in uiOnlyKeys) {
+        if (key in runtimeKeys) {
             makeRestartService()
         }
         makeSetupGroupTab()

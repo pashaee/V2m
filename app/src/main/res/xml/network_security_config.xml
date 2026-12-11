@@ -1,11 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+    Network security policy.
+
+    * Release builds trust only the system CA store. Trusting user-installed CAs lets any profile that adds a
+      root certificate transparently MITM subscription tokens, WebDAV credentials and update downloads.
+    * User CAs are still trusted in debuggable builds (proxy debugging with mitmproxy/Charles).
+    * Cleartext stays permitted because the app has an explicit opt-in feature for insecure subscriptions
+      (`SubscriptionItem.allowInsecureUrl`) and for LAN WebDAV/geo services; every cleartext request is gated in
+      code (Utils.isValidSubUrl / allowInsecureUrl) instead of at the platform level.
+-->
 <network-security-config xmlns:tools="http://schemas.android.com/tools">
     <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+
+    <debug-overrides>
         <trust-anchors>
             <certificates src="system" />
             <certificates
                 src="user"
                 tools:ignore="AcceptsUserCertificates" />
         </trust-anchors>
-    </base-config>
+    </debug-overrides>
 </network-security-config>
+

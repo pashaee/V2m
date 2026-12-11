@@ -91,7 +91,7 @@ fun SettingsScreen(
     var vpnMtu by rememberMmkvString(AppConfig.PREF_VPN_MTU, "")
 
     var mux by rememberMmkvBool(AppConfig.PREF_MUX_ENABLED, false)
-    var muxConcurrency by rememberMmkvString(AppConfig.PREF_MUX_CONCURRENCY, "8")
+    var muxConcurrency by rememberMmkvString(AppConfig.PREF_MUX_CONCURRENCY, "4")
     var muxXudpConcurrency by rememberMmkvString(AppConfig.PREF_MUX_XUDP_CONCURRENCY, "8")
     var muxXudpQuic by rememberMmkvString(AppConfig.PREF_MUX_XUDP_QUIC, "reject")
 
@@ -139,7 +139,14 @@ fun SettingsScreen(
     var sniffingEnabled by rememberMmkvBool(AppConfig.PREF_SNIFFING_ENABLED, true)
     var routeOnlyEnabled by rememberMmkvBool(AppConfig.PREF_ROUTE_ONLY_ENABLED, false)
     var remoteDns by rememberMmkvString(AppConfig.PREF_REMOTE_DNS, "")
-    var domesticDns by rememberMmkvString(AppConfig.PREF_DOMESTIC_DNS, "")
+    var quicPolicy by rememberMmkvString(AppConfig.PREF_QUIC_POLICY, "proxy")
+    var telegramRouting by rememberMmkvBool(AppConfig.PREF_TELEGRAM_ROUTING, true)
+    var keepAliveIdle by rememberMmkvString(AppConfig.PREF_TCP_KEEPALIVE_IDLE, "25")
+    var keepAliveInterval by rememberMmkvString(AppConfig.PREF_TCP_KEEPALIVE_INTERVAL, "10")
+    var connIdle by rememberMmkvString(AppConfig.PREF_CONN_IDLE, "300")
+    var fragmentUdpNoise by rememberMmkvBool(AppConfig.PREF_FRAGMENT_UDP_NOISE, false)
+    var fragmentProfile by rememberMmkvString(AppConfig.PREF_FRAGMENT_PROFILE, "default")
+    var connectionSettingsExpanded by remember { mutableStateOf(false) }
     var dnsHosts by rememberMmkvString(AppConfig.PREF_DNS_HOSTS, "")
     var coreLogLevel by rememberMmkvString(AppConfig.PREF_LOGLEVEL, "warning")
     var outboundResolveMethod by rememberMmkvString(AppConfig.PREF_OUTBOUND_DOMAIN_RESOLVE_METHOD, "0")
@@ -177,6 +184,10 @@ fun SettingsScreen(
     val coreLogLevelValues = stringArrayResource(R.array.core_loglevel).toList()
     val outboundResolveEntries = stringArrayResource(R.array.outbound_domain_resolve_method).toList()
     val outboundResolveValues = stringArrayResource(R.array.outbound_domain_resolve_method_value).toList()
+    val quicPolicyEntries = stringArrayResource(R.array.quic_policy_entries).toList()
+    val quicPolicyValues = stringArrayResource(R.array.quic_policy_value).toList()
+    val fragmentProfileEntries = stringArrayResource(R.array.fragment_profile_entries).toList()
+    val fragmentProfileValues = stringArrayResource(R.array.fragment_profile_value).toList()
     val xudpQuicEntries = stringArrayResource(R.array.mux_xudp_quic_entries).toList()
     val xudpQuicValues = stringArrayResource(R.array.mux_xudp_quic_value).toList()
     val fragmentPacketsEntries = stringArrayResource(R.array.fragment_packets).toList()
@@ -307,6 +318,8 @@ fun SettingsScreen(
                     title = stringResource(R.string.title_pref_vpn_dns),
                     value = vpnDns,
                     enabled = isVpn && !localDns,
+                    validator = ::isValidIpList,
+                    validationError = stringResource(R.string.toast_invalid_ip),
                     onValueChanged = { vpnDns = it }
                 )
                 SettingsSwitchItem(
@@ -446,10 +459,18 @@ fun SettingsScreen(
                     value = remoteDns,
                     onValueChanged = { remoteDns = it }
                 )
-                SettingsEditItem(
-                    title = stringResource(R.string.title_pref_domestic_dns),
-                    value = domesticDns,
-                    onValueChanged = { domesticDns = it }
+                SettingsListItem(
+                    title = stringResource(R.string.title_pref_quic_policy),
+                    entries = quicPolicyEntries,
+                    values = quicPolicyValues,
+                    selectedValue = quicPolicy,
+                    onSelected = { quicPolicy = it }
+                )
+                SettingsSwitchItem(
+                    title = stringResource(R.string.title_pref_telegram_routing),
+                    summary = stringResource(R.string.summary_pref_telegram_routing),
+                    checked = telegramRouting,
+                    onCheckedChange = { telegramRouting = it }
                 )
                 SettingsEditItem(
                     title = stringResource(R.string.title_pref_dns_hosts),
@@ -489,6 +510,8 @@ fun SettingsScreen(
                     value = muxConcurrency,
                     enabled = mux,
                     keyboardNumber = true,
+                    validator = ::isValidMuxConcurrency,
+                    validationError = stringResource(R.string.toast_invalid_number),
                     onValueChanged = { muxConcurrency = it }
                 )
                 SettingsEditItem(
@@ -496,6 +519,8 @@ fun SettingsScreen(
                     value = muxXudpConcurrency,
                     enabled = mux,
                     keyboardNumber = true,
+                    validator = ::isValidMuxConcurrency,
+                    validationError = stringResource(R.string.toast_invalid_number),
                     onValueChanged = { muxXudpConcurrency = it }
                 )
                 SettingsListItem(
@@ -545,6 +570,57 @@ fun SettingsScreen(
                     enabled = fragment,
                     keyboardNumber = true,
                     onValueChanged = { fragmentMaxSplit = it }
+                )
+                SettingsListItem(
+                    title = stringResource(R.string.title_pref_fragment_profile),
+                    entries = fragmentProfileEntries,
+                    values = fragmentProfileValues,
+                    selectedValue = fragmentProfile,
+                    enabled = fragment,
+                    onSelected = { value ->
+                        fragmentProfile = value
+                        // Presets only pre-fill length/interval; the fields stay editable afterwards.
+                        if (value == "mobile") {
+                            fragmentLength = "100-200"
+                            fragmentInterval = "5-10"
+                        } else {
+                            fragmentLength = "50-100"
+                            fragmentInterval = "10-20"
+                        }
+                    }
+                )
+                SettingsSwitchItem(
+                    title = stringResource(R.string.title_pref_fragment_udp_noise),
+                    summary = stringResource(R.string.summary_pref_fragment_udp_noise),
+                    checked = fragmentUdpNoise,
+                    enabled = fragment,
+                    onCheckedChange = { fragmentUdpNoise = it }
+                )
+            }
+
+            CollapsiblePreferenceGroupHeader(
+                title = stringResource(R.string.title_connection_settings),
+                expanded = connectionSettingsExpanded,
+                onExpandedChange = { connectionSettingsExpanded = it }
+            )
+            if (connectionSettingsExpanded) {
+                SettingsEditItem(
+                    title = stringResource(R.string.title_pref_tcp_keepalive_idle),
+                    value = keepAliveIdle,
+                    keyboardNumber = true,
+                    onValueChanged = { keepAliveIdle = it }
+                )
+                SettingsEditItem(
+                    title = stringResource(R.string.title_pref_tcp_keepalive_interval),
+                    value = keepAliveInterval,
+                    keyboardNumber = true,
+                    onValueChanged = { keepAliveInterval = it }
+                )
+                SettingsEditItem(
+                    title = stringResource(R.string.title_pref_conn_idle),
+                    value = connIdle,
+                    keyboardNumber = true,
+                    onValueChanged = { connIdle = it }
                 )
             }
 
@@ -681,4 +757,22 @@ fun SettingsScreen(
             NavigationBarsSpacer()
         }
     }
+}
+
+/**
+ * VPN DNS accepts an empty value (core default) or a comma separated list of IP addresses.
+ * Hostnames/DoH URLs are rejected because `VpnService.Builder.addDnsServer` only takes addresses.
+ */
+private fun isValidIpList(value: String): Boolean {
+    if (value.isBlank()) return true
+    return value.split(",").all { it.trim().isEmpty() || Utils.isPureIpAddress(it.trim()) }
+}
+
+/**
+ * Mux concurrency accepts -1 (unlimited/disabled by the core) or a positive value up to 1024.
+ * Empty and non-numeric input is rejected so an invalid value can never be persisted.
+ */
+private fun isValidMuxConcurrency(value: String): Boolean {
+    val parsed = value.trim().toIntOrNull() ?: return false
+    return parsed == -1 || parsed in 1..1024
 }

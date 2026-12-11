@@ -8,7 +8,6 @@ import android.graphics.drawable.Icon
 import android.os.SystemClock
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
-import androidx.core.content.ContextCompat
 import com.v2ray.ang.AppConfig
 import com.v2ray.ang.R
 import com.v2ray.ang.core.CoreServiceManager
@@ -118,7 +117,7 @@ class QSTileService : TileService() {
         val receiver = ReceiveMessageHandler(this)
         val filter = IntentFilter(AppConfig.BROADCAST_ACTION_ACTIVITY)
         try {
-            ContextCompat.registerReceiver(applicationContext, receiver, filter, Utils.receiverFlags())
+            Utils.registerInternalReceiver(applicationContext, receiver, filter)
             mMsgReceive = receiver
         } catch (e: Exception) {
             LogUtil.e(AppConfig.TAG, "QSTileService: Failed to register receiver", e)

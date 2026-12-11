@@ -11,6 +11,7 @@ import com.v2ray.ang.enums.EConfigType
 import com.v2ray.ang.extension.toast
 import com.v2ray.ang.ui.compose.FormDropdownField
 import com.v2ray.ang.ui.compose.FormTextField
+import com.v2ray.ang.ui.compose.SettingsSwitchItem
 
 class ServerVlessActivity : BaseServerActivity() {
 
@@ -74,5 +75,15 @@ class ServerVlessActivity : BaseServerActivity() {
             flowOptions,
             { state.flow = it }
         )
+        // Only meaningful for XTLS-Vision: it re-enables UDP/443 (QUIC/HTTP3) through the same TLS pipe,
+        // which is what Instagram and other Meta apps need.
+        if (state.flow.startsWith("xtls-rprx-vision")) {
+            SettingsSwitchItem(
+                title = stringResource(R.string.title_vless_allow_udp443),
+                summary = stringResource(R.string.summary_vless_allow_udp443),
+                checked = state.allowUdp443,
+                onCheckedChange = { state.allowUdp443 = it }
+            )
+        }
     }
 }

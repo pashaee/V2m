@@ -105,6 +105,7 @@
     <string name="server_lab_kcp_tti">mKCP TTI (optional, core default 50)</string>
     <string name="toast_success">Success</string>
     <string name="toast_failure">Failure</string>
+    <string name="toast_invalid_number">Enter a valid number</string>
     <string name="toast_none_data">No data available</string>
     <string name="toast_incorrect_protocol">Incorrect protocol</string>
     <string name="toast_decoding_failed">Decoding failed</string>
@@ -549,4 +550,18 @@
     <string name="connection_test_empty_message">no details available</string>
     <string name="value_unknown">unknown</string>
 
+    <string name="title_pref_quic_policy">QUIC (UDP/443)</string>
+    <string name="title_pref_telegram_routing">Route Telegram through proxy</string>
+    <string name="summary_pref_telegram_routing">MTProto has no hostname, so its IP ranges must be routed explicitly. Keeps Telegram out of "Connecting".</string>
+    <string name="title_pref_tcp_keepalive_idle">TCP keep-alive idle (s)</string>
+    <string name="title_pref_tcp_keepalive_interval">TCP keep-alive interval (s)</string>
+    <string name="title_pref_conn_idle">Connection idle timeout (s)</string>
+    <string name="title_pref_fragment_profile">Fragment preset</string>
+    <string name="summary_pref_fragment_profile">"mobile" uses longer fragments and a shorter delay, better on lossy mobile networks</string>
+    <string name="title_pref_fragment_udp_noise">UDP noise mask</string>
+    <string name="summary_pref_fragment_udp_noise">UDP noise can corrupt QUIC; enable only if your server requires it</string>
+    <string name="toast_invalid_ip">Enter IP addresses only</string>
+    <string name="title_connection_settings">Connection stability</string>
+    <string name="title_vless_allow_udp443">Allow UDP/443 (QUIC)</string>
+    <string name="summary_vless_allow_udp443">Adds the xtls-rprx-vision-udp443 flow so HTTP/3 (Instagram, Meta) works. The server must support it.</string>
 </resources>

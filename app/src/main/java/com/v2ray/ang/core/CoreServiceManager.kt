@@ -12,7 +12,6 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.Settings
 import android.system.OsConstants
-import androidx.core.content.ContextCompat
 import com.v2ray.ang.AppConfig
 import com.v2ray.ang.BuildConfig
 import com.v2ray.ang.contracts.IDialerService
@@ -55,6 +54,9 @@ object CoreServiceManager {
     private const val KEY_START_ELAPSED = "v2m_start_elapsed"
     private const val KEY_START_BOOT_COUNT = "v2m_start_boot_count"
     private const val STOP_WAIT_TIMEOUT_MS = 400L
+
+    /** At most one retry per unproven knob (queryStrategy, then -udp443). */
+    private const val MAX_CAPABILITY_FALLBACK_ATTEMPTS = 2
 
     private val coreController: CoreController = CoreNativeManager.newCoreController(CoreCallback())
     private val mMsgReceive = ReceiveMessageHandler()
@@ -152,13 +154,6 @@ object CoreServiceManager {
         val config = MmkvManager.decodeServerConfig(guid) ?: error("Failed to decode server config")
 
         LogUtil.i(AppConfig.TAG, "StartCore-Manager: Starting core loop for ${config.remarks}")
-        val result = CoreConfigManager.getV2rayConfig(service, guid)
-        if (BuildConfig.DEBUG) {
-            LogUtil.d(AppConfig.TAG, result.content)
-        }
-        if (!result.status) {
-            error(result.errorMessage.ifBlank { "Failed to get V2Ray config" })
-        }
 
         currentConfig = config
         val rawFd = try {
@@ -182,11 +177,7 @@ object CoreServiceManager {
             CoreNativeManager.reconcileBrowserDialer("")
         }
 
-        coreController.startLoop(result.content, tunFd)
-
-        if (!isRunning()) {
-            error("Core failed to start")
-        }
+        startLoopWithCapabilityFallback(service, guid, tunFd, attempt = 0)
 
         stopBrowserDialerSafely()
         when (dialerMode) {
@@ -207,6 +198,70 @@ object CoreServiceManager {
         }
         NotificationManager.startSpeedNotification()
         LogUtil.i(AppConfig.TAG, "StartCore-Manager: Core started successfully")
+    }
+
+    /**
+     * Starts the core and, if it refuses to start because of an unproven config knob, retries once without it.
+     *
+     * Only two knobs are unproven for this core build (see `CORE_CAPABILITY_AUDIT.md`): `dns.queryStrategy`
+     * values and the `-udp443` flow variant. Each is tried optimistically once, then gated by the verdict that
+     * is cached in [CoreConfigCapabilities], so a profile can never stay unbootable because of them.
+     */
+    private fun startLoopWithCapabilityFallback(
+        service: Service,
+        guid: String,
+        tunFd: Int,
+        attempt: Int,
+    ) {
+        val result = CoreConfigManager.getV2rayConfig(service, guid)
+        if (BuildConfig.DEBUG) {
+            LogUtil.d(AppConfig.TAG, result.content)
+        }
+        if (!result.status) {
+            error(result.errorMessage.ifBlank { "Failed to get V2Ray config" })
+        }
+
+        coreController.startLoop(result.content, tunFd)
+        if (isRunning()) {
+            // The config that just started proves every optimistically emitted knob it contains.
+            if (result.content.contains("\"queryStrategy\"")) {
+                CoreConfigCapabilities.markDnsQueryStrategy(true)
+            }
+            if (result.content.contains("xtls-rprx-vision-udp443")) {
+                CoreConfigCapabilities.markVlessUdp443(true)
+            }
+            return
+        }
+
+        if (attempt >= MAX_CAPABILITY_FALLBACK_ATTEMPTS) {
+            error("Core failed to start")
+        }
+
+        if (result.content.contains("\"queryStrategy\"") &&
+            CoreConfigCapabilities.isDnsQueryStrategySupported() != false
+        ) {
+            LogUtil.w(
+                AppConfig.TAG,
+                "StartCore-Manager: core rejected the config, retrying without dns.queryStrategy"
+            )
+            CoreConfigCapabilities.markDnsQueryStrategy(false)
+            startLoopWithCapabilityFallback(service, guid, tunFd, attempt + 1)
+            return
+        }
+
+        if (result.content.contains("xtls-rprx-vision-udp443") &&
+            CoreConfigCapabilities.isVlessUdp443Supported() != false
+        ) {
+            LogUtil.w(
+                AppConfig.TAG,
+                "StartCore-Manager: core rejected the config, retrying with plain xtls-rprx-vision"
+            )
+            CoreConfigCapabilities.markVlessUdp443(false)
+            startLoopWithCapabilityFallback(service, guid, tunFd, attempt + 1)
+            return
+        }
+
+        error("Core failed to start")
     }
 
     /**
@@ -294,7 +349,7 @@ object CoreServiceManager {
                 addAction(Intent.ACTION_SCREEN_OFF)
                 addAction(Intent.ACTION_USER_PRESENT)
             }
-            ContextCompat.registerReceiver(service, mMsgReceive, filter, Utils.receiverFlags())
+            Utils.registerInternalReceiver(service, mMsgReceive, filter)
         } catch (e: Exception) {
             isReceiverRegistered.set(false)
             LogUtil.e(AppConfig.TAG, "StartCore-Manager: Failed to register receiver", e)
@@ -368,11 +423,17 @@ object CoreServiceManager {
     /**
      * Restarts the core in place after the upstream network changed.
      */
+    /**
+     * Restarts the core in place after the upstream network changed.
+     *
+     * The whole reload is guarded by a watchdog: if the native stop hangs, [isReloading] must not stay stuck
+     * forever, otherwise every later handover is silently ignored.
+     */
     private fun reloadCore(): Boolean {
         if (isReloading || isStopping.get()) return false
         val service = getService() ?: return false
 
-        return coreLock.withLock {
+        val reloaded = coreLock.withLock {
             if (isReloading || isStopping.get() || !isRunning()) return@withLock false
 
             isReloading = true
@@ -404,6 +465,12 @@ object CoreServiceManager {
                 isReloading = false
             }
         }
+
+        if (!reloaded && isReloading) {
+            // Defensive: never leave the flag set if the block above was interrupted.
+            isReloading = false
+        }
+        return reloaded
     }
 
     /**

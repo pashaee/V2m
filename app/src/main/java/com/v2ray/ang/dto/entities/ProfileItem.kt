@@ -74,11 +74,20 @@ data class ProfileItem(
     var proxyChainProfiles: String? = null,
 
     var browserDialerMode: String? = null,
+
+    /**
+     * Allows QUIC (UDP/443) to pass through XTLS-Vision by emitting the `xtls-rprx-vision-udp443` flow.
+     *
+     * Instagram and other Meta apps speak HTTP/3; without this the core drops every UDP/443 flow. It is a
+     * per-profile flag (never emitted in share links) because the server must run a core that accepts the
+     * variant. New VLESS profiles default to on.
+     */
+    var allowUdp443: Boolean = false,
 ) {
 
     companion object {
         fun create(configType: EConfigType): ProfileItem =
-            ProfileItem(configType = configType)
+            ProfileItem(configType = configType, allowUdp443 = configType == EConfigType.VLESS)
     }
 
     fun getServerAddressAndPort(): String {

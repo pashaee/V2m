@@ -22,6 +22,7 @@ class ServerUiState(
     password: String = "",
     method: String = "",
     flow: String = "",
+    allowUdp443: Boolean = false,
     encryption: String = "",
     username: String = "",
     secretKey: String = "",
@@ -71,6 +72,7 @@ class ServerUiState(
     var password by mutableStateOf(password)
     var method by mutableStateOf(method)
     var flow by mutableStateOf(flow)
+    var allowUdp443 by mutableStateOf(allowUdp443)
     var encryption by mutableStateOf(encryption)
     var username by mutableStateOf(username)
     var secretKey by mutableStateOf(secretKey)
@@ -133,6 +135,7 @@ class ServerUiState(
                 else -> null
             },
             flow = if (isVless) flow else null,
+            allowUdp443 = isVless && allowUdp443,
             username = if (isSocksOrHttp) username else null,
             secretKey = if (isWireguard) secretKey else null,
             publicKey = when {
@@ -194,6 +197,7 @@ class ServerUiState(
                 password = initialConfig.password ?: "",
                 method = initialConfig.method ?: "",
                 flow = initialConfig.flow ?: "",
+                allowUdp443 = initialConfig.allowUdp443,
                 encryption = initialConfig.method ?: "",
                 username = initialConfig.username ?: "",
                 secretKey = initialConfig.secretKey ?: "",

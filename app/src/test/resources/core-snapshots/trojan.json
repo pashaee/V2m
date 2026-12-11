@@ -1,0 +1,33 @@
+{
+  "tag": "proxy",
+  "protocol": "trojan",
+  "settings": {
+    "address": "203.0.113.14",
+    "port": 443,
+    "level": 8,
+    "password": "trojan-password"
+  },
+  "streamSettings": {
+    "network": "tcp",
+    "security": "tls",
+    "tcpSettings": {
+      "header": {
+        "type": "none"
+      }
+    },
+    "tlsSettings": {
+      "allowInsecure": false,
+      "serverName": "trojan.example.com",
+      "fingerprint": "chrome"
+    },
+    "sockopt": {
+      "tcpKeepAliveIdle": 25,
+      "tcpKeepAliveInterval": 10,
+      "tcpFastOpen": false
+    }
+  },
+  "mux": {
+    "enabled": false,
+    "concurrency": -1
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "tag": "proxy",
+  "protocol": "vless",
+  "settings": {
+    "address": "203.0.113.12",
+    "port": 443,
+    "level": 8,
+    "id": "11111111-2222-3333-4444-555555555555",
+    "encryption": "none"
+  },
+  "streamSettings": {
+    "network": "xhttp",
+    "security": "tls",
+    "xhttpSettings": {
+      "path": "/xhttp",
+      "host": "cdn.example.com",
+      "mode": "auto"
+    },
+    "tlsSettings": {
+      "allowInsecure": false,
+      "serverName": "cdn.example.com",
+      "fingerprint": "chrome"
+    },
+    "sockopt": {
+      "tcpKeepAliveIdle": 25,
+      "tcpKeepAliveInterval": 10,
+      "tcpFastOpen": false
+    }
+  },
+  "mux": {
+    "enabled": false,
+    "concurrency": -1
+  }
+}

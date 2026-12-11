@@ -146,6 +146,14 @@ android {
         compose = true
     }
 
+    testOptions {
+        unitTests {
+            // android.util.Log and friends are stubs on a plain JVM; returning defaults keeps the
+            // outbound/config unit tests (which exercise logging paths) runnable without Robolectric.
+            isReturnDefaultValues = true
+        }
+    }
+
     androidResources {
         generateLocaleConfig = true
         localeFilters += listOf(

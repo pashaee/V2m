@@ -56,6 +56,11 @@ object CoreConfigManager {
         try {
             val serverConfig = MmkvManager.decodeServerConfig(guid)
             if (isCustomVlessTlsProfile(serverConfig)) {
+                LogUtil.i(
+                    AppConfig.TAG,
+                    "Config path: legacy-custom-vless for '${serverConfig?.remarks}' " +
+                            "(PREF_LEGACY_CUSTOM_VLESS=true)"
+                )
                 buildCustomVlessTlsConfig(serverConfig!!, isSpeedtest = false)?.let { customJson ->
                     return ConfigResult(
                         status = true,
@@ -72,8 +77,10 @@ object CoreConfigManager {
                     errorMessage = "Failed to build config context"
                 )
             if (configContext.isCustom) {
+                LogUtil.i(AppConfig.TAG, "Config path: custom-json for '${serverConfig?.remarks}'")
                 return buildV2rayCustomConfig(configContext)
             }
+            LogUtil.i(AppConfig.TAG, "Config path: unified for '${serverConfig?.remarks}'")
             return toConfigResult(configContext, buildUnifiedConfig(configContext))
         } catch (e: Exception) {
             LogUtil.e(AppConfig.TAG, "Failed to get V2ray config", e)
@@ -93,6 +100,10 @@ object CoreConfigManager {
         try {
             val serverConfig = MmkvManager.decodeServerConfig(guid)
             if (isCustomVlessTlsProfile(serverConfig)) {
+                LogUtil.i(
+                    AppConfig.TAG,
+                    "Config path: legacy-custom-vless (speedtest) for '${serverConfig?.remarks}'"
+                )
                 buildCustomVlessTlsConfig(serverConfig!!, isSpeedtest = true)?.let { customJson ->
                     return ConfigResult(
                         status = true,
@@ -129,6 +140,8 @@ object CoreConfigManager {
      * Check whether a profile matches the custom VLESS + TLS (ws, xhttp, httpupgrade) flow.
      */
     private fun isCustomVlessTlsProfile(serverConfig: ProfileItem?): Boolean {
+        // One-release escape hatch: when disabled, VLESS+TLS+ws/xhttp goes through the unified builder.
+        if (!MmkvManager.decodeSettingsBool(AppConfig.PREF_LEGACY_CUSTOM_VLESS, true)) return false
         if (serverConfig == null) return false
         val network = serverConfig.network?.trim()?.lowercase() ?: return false
         return serverConfig.configType == EConfigType.VLESS &&
@@ -472,12 +485,20 @@ object CoreConfigManager {
                 addProperty("outboundTag", AppConfig.TAG_PROXY)
             })
 
-            add(JsonObject().apply {
-                addProperty("type", "field")
-                addProperty("network", "udp")
-                addProperty("port", 443)
-                addProperty("outboundTag", AppConfig.TAG_BLOCKED)
-            })
+            if (MmkvManager.decodeSettingsBool(AppConfig.PREF_TELEGRAM_ROUTING, true)) {
+                add(JsonObject().apply {
+                    addProperty("type", "field")
+                    addProperty("outboundTag", AppConfig.TAG_PROXY)
+                    add("ip", JsonArray().apply { add("geoip:telegram") })
+                })
+                add(JsonObject().apply {
+                    addProperty("type", "field")
+                    addProperty("outboundTag", AppConfig.TAG_PROXY)
+                    add("ip", JsonArray().apply {
+                        AppConfig.TELEGRAM_CIDRS.forEach { cidr -> add(cidr) }
+                    })
+                })
+            }
 
             add(JsonObject().apply {
                 addProperty("type", "field")
@@ -641,6 +662,7 @@ object CoreConfigManager {
         v2rayConfig.remarks = primaryResolvedOutbound.profile.remarks
 
         configureInbounds(v2rayConfig)
+        applyConnIdle(v2rayConfig)
 
         if (v2rayConfig.outbounds.isNotEmpty()) {
             v2rayConfig.outbounds.removeAt(0)
@@ -687,6 +709,7 @@ object CoreConfigManager {
         applyObservability(v2rayConfig, balancerStrategies)
         applySpeedDisabled(v2rayConfig)
         resolveOutboundDomainsToHosts(v2rayConfig)
+        ensureServerHostPinned(v2rayConfig)
 
         return v2rayConfig
     }
@@ -983,7 +1006,7 @@ object CoreConfigManager {
             inbound1.settings?.auth = "noauth"
             inbound1.settings?.accounts = null
         }
-        val fakedns = MmkvManager.decodeSettingsBool(AppConfig.PREF_FAKE_DNS_ENABLED) == true
+        val fakedns = isFakeDnsActive()
         val sniffAllTlsAndHttp =
             MmkvManager.decodeSettingsBool(AppConfig.PREF_SNIFFING_ENABLED, true) != false
         inbound1.sniffing?.enabled = fakedns || sniffAllTlsAndHttp
@@ -996,15 +1019,27 @@ object CoreConfigManager {
             inbound1.sniffing?.destOverride?.add("fakedns")
         }
 
-        if (!Utils.isXray()) {
+        // The template ships a single SOCKS/mixed listener. When an HTTP proxy is needed (platform
+        // HTTP proxy, geo lookup, subscription updates through the tunnel) a dedicated HTTP inbound
+        // must exist on its own port, independently of the bundled core flavour.
+        val httpPort = SettingsManager.getHttpPort()
+        val templateHasHttp = v2rayConfig.inbounds.any { it.protocol == EConfigType.HTTP.name.lowercase() }
+        if (!templateHasHttp && httpPort != inbound1.port) {
             val inbound2 = JsonUtil.fromJson(JsonUtil.toJson(inbound1), V2rayConfig.InboundBean::class.java)
                 ?: error("Failed to clone inbound template")
             inbound2.tag = EConfigType.HTTP.name.lowercase()
-            inbound2.port = SettingsManager.getHttpPort()
+            inbound2.port = httpPort
             inbound2.protocol = EConfigType.HTTP.name.lowercase()
             inbound2.settings?.auth = null
             inbound2.settings?.udp = null
             v2rayConfig.inbounds.add(inbound2)
+        } else if (httpPort == inbound1.port &&
+            MmkvManager.decodeSettingsBool(AppConfig.PREF_APPEND_HTTP_PROXY)
+        ) {
+            LogUtil.w(
+                AppConfig.TAG,
+                "HTTP proxy is enabled but the HTTP port equals the SOCKS port ($httpPort)"
+            )
         }
 
         if (!enableLocalProxy) {
@@ -1022,12 +1057,18 @@ object CoreConfigManager {
      * Enable fake DNS when local DNS and fake DNS are both enabled.
      */
     private fun configureFakeDns(v2rayConfig: V2rayConfig) {
-        if (MmkvManager.decodeSettingsBool(AppConfig.PREF_LOCAL_DNS_ENABLED) == true
-            && MmkvManager.decodeSettingsBool(AppConfig.PREF_FAKE_DNS_ENABLED) == true
-        ) {
+        if (isFakeDnsActive()) {
             v2rayConfig.fakedns = listOf(V2rayConfig.FakednsBean())
         }
     }
+
+    /**
+     * Fake DNS only works when the DNS module itself is enabled; sniffing and the DNS module must agree,
+     * otherwise `destOverride` advertises a `fakedns` sniffer with no pool behind it.
+     */
+    private fun isFakeDnsActive(): Boolean =
+        MmkvManager.decodeSettingsBool(AppConfig.PREF_LOCAL_DNS_ENABLED) == true &&
+                MmkvManager.decodeSettingsBool(AppConfig.PREF_FAKE_DNS_ENABLED) == true
 
     /**
      * Configure local DNS inbounds, outbounds, and routing rules.
@@ -1118,6 +1159,18 @@ object CoreConfigManager {
     }
 
     /**
+     * Applies the user's connection-idle timeout to the template policy level.
+     *
+     * This is housekeeping, not the fix for connections dying on mobile networks: keep-alive
+     * (`sockopt.tcpKeepAliveIdle`, see CoreOutboundBuilder) is what actually holds a NAT mapping open.
+     */
+    private fun applyConnIdle(v2rayConfig: V2rayConfig) {
+        val policy = v2rayConfig.policy ?: return
+        val level = policy.levels["8"] ?: policy.levels.values.firstOrNull() ?: return
+        level.connIdle = MmkvManager.decodeSettingsInt(AppConfig.PREF_CONN_IDLE, 300).coerceIn(30, 3600)
+    }
+
+    /**
      * Remove speed-test runtime sections when the feature is disabled.
      */
     private fun applySpeedDisabled(v2rayConfig: V2rayConfig) {
@@ -1137,6 +1190,13 @@ object CoreConfigManager {
     ) {
         val servers = ArrayList<Any>()
         val remoteDns = SettingsManager.getRemoteDnsServers()
+        if (remoteDns.isNotEmpty() && remoteDns.all { Utils.isPureIpAddress(it) && isPrivateAddress(it) }) {
+            LogUtil.w(
+                AppConfig.TAG,
+                "Remote DNS $remoteDns is a private/LAN address: inside the tunnel it is unreachable and can " +
+                        "leak to the local network. Use a public resolver (e.g. https://1.1.1.1/dns-query)."
+            )
+        }
         if (remoteDns.isNotEmpty()) {
             remoteDns.forEach { servers.add(it) }
         } else {
@@ -1149,6 +1209,10 @@ object CoreConfigManager {
             servers = servers,
             hosts = hosts,
             tag = AppConfig.TAG_DNS,
+            // Iranian mobile networks often have unroutable IPv6, so never hand out AAAA while the TUN has no
+            // IPv6 address. The exact enum spelling is not proven for this core build, so it is emitted only
+            // while the capability cache allows it; CoreServiceManager drops it after a rejected start.
+            queryStrategy = dnsQueryStrategy(),
             enableParallelQuery = if (servers.size > 1) true else null
         )
 
@@ -1199,6 +1263,16 @@ object CoreConfigManager {
                 )
             }
         }
+    }
+
+    /**
+     * The value for `dns.queryStrategy`, or null when the core is known not to accept it.
+     */
+    private fun dnsQueryStrategy(): String? {
+        if (CoreConfigCapabilities.isDnsQueryStrategySupported() == false) {
+            return null
+        }
+        return if (MmkvManager.decodeSettingsBool(AppConfig.PREF_IPV6_ENABLED)) "UseIP" else "UseIPv4"
     }
 
     private fun buildDnsHostsFromRoutingRules(configContext: CoreConfigContext): MutableMap<String, Any> {
@@ -1296,6 +1370,31 @@ object CoreConfigManager {
     }
 
     /**
+     * Bootstrap for "DNS from the tunnel, tunnel from DNS".
+     *
+     * When the server address is a domain, resolving it can only happen through a resolver reachable *before*
+     * the tunnel exists. Resolve it once with the system resolver (bounded + cached by HttpUtil) and pin the
+     * answer in `dns.hosts`, so the core never depends on the tunnel to find the server that builds it.
+     */
+    private fun ensureServerHostPinned(v2rayConfig: V2rayConfig) {
+        val dns = v2rayConfig.dns ?: return
+        val hosts = dns.hosts?.toMutableMap() ?: mutableMapOf()
+        val preferIpv6 = MmkvManager.decodeSettingsBool(AppConfig.PREF_PREFER_IPV6)
+
+        v2rayConfig.getAllProxyOutbound().forEach { outbound ->
+            val address = outbound.getServerAddress()
+            if (address.isNullOrEmpty() || isIpAddress(address) || hosts.containsKey(address)) {
+                return@forEach
+            }
+            val resolved = HttpUtil.resolveHostToIP(address, preferIpv6) ?: return@forEach
+            if (resolved.isEmpty()) return@forEach
+            hosts[address] = if (resolved.size == 1) resolved[0] else resolved
+            outbound.ensureSockopt().domainStrategy = "UseIP"
+        }
+        dns.hosts = hosts
+    }
+
+    /**
      * Convert one profile object into one outbound object.
      */
     private fun convertProfile2Outbound(profileItem: ProfileItem): V2rayConfig.OutboundBean? {
@@ -1349,11 +1448,68 @@ object CoreConfigManager {
             MmkvManager.decodeSettingsString(AppConfig.PREF_ROUTING_DOMAIN_STRATEGY)
                 ?: "AsIs"
 
+        appendPreRules(v2rayConfig)
+
         val rulesetItems = MmkvManager.decodeRoutingRulesets()
         rulesetItems?.forEach { key ->
             appendRoutingUserRule(configContext, key, v2rayConfig, policyGroupBalancerTags)
         }
     }
+
+    /**
+     * Rules that must win over every user ruleset.
+     *
+     * Order is intentional:
+     * 1. Telegram (MTProto carries no SNI, so only an IP rule can match it) -> proxy, before any
+     *    direct/private/catch-all rule. `geoip:telegram` exists in the bundled geoip.dat; the explicit CIDRs
+     *    keep working when the asset is replaced by a build without that category.
+     * 2. The QUIC (UDP/443) policy: proxy (default), block (force TCP) or direct.
+     */
+    private fun appendPreRules(v2rayConfig: V2rayConfig) {
+        if (MmkvManager.decodeSettingsBool(AppConfig.PREF_TELEGRAM_ROUTING, true)) {
+            // Two rules on purpose: a replaced geoip.dat without the TELEGRAM category must not be able to
+            // take the explicit CIDR rule down with it (that would send Telegram back to a direct connection,
+            // i.e. "Connecting" forever on Iranian mobile networks).
+            v2rayConfig.routing.rules.add(
+                V2rayConfig.RoutingBean.RulesBean(
+                    ip = arrayListOf("geoip:telegram"),
+                    outboundTag = AppConfig.TAG_PROXY,
+                )
+            )
+            v2rayConfig.routing.rules.add(
+                V2rayConfig.RoutingBean.RulesBean(
+                    ip = ArrayList(AppConfig.TELEGRAM_CIDRS),
+                    outboundTag = AppConfig.TAG_PROXY,
+                )
+            )
+        }
+
+        when (MmkvManager.decodeSettingsString(AppConfig.PREF_QUIC_POLICY, "proxy")) {
+            "block" -> v2rayConfig.routing.rules.add(
+                V2rayConfig.RoutingBean.RulesBean(
+                    network = "udp",
+                    port = "443",
+                    outboundTag = AppConfig.TAG_BLOCKED,
+                )
+            )
+
+            "direct" -> v2rayConfig.routing.rules.add(
+                V2rayConfig.RoutingBean.RulesBean(
+                    network = "udp",
+                    port = "443",
+                    outboundTag = AppConfig.TAG_DIRECT,
+                )
+            )
+
+            else -> Unit
+        }
+    }
+
+    /**
+     * True for RFC1918 / loopback / link-local / multicast destinations.
+     */
+    private fun isPrivateAddress(address: String): Boolean =
+        AppConfig.PRIVATE_IP_LIST.any { Utils.isIpInCidr(address, it) }
 
     /**
      * Convert one rule item and append it to routing rules.
@@ -1394,6 +1550,19 @@ object CoreConfigManager {
             rule.process = null
         }
 
+        // A rule without any matcher is invalid for the core and, depending on its handling, would
+        // either abort the whole configuration or capture every connection. Process-only rules lose
+        // their only matcher whenever process routing is unavailable (HEV tunnel, API < 29,
+        // route-only disabled) or when the packages are not installed any more.
+        if (rule.hasNoCondition()) {
+            LogUtil.w(
+                AppConfig.TAG,
+                "Dropping rule '${item.remarks}' without conditions (process routing unavailable " +
+                        "or packages unresolved)"
+            )
+            return
+        }
+
         val outboundTag = rule.outboundTag
 
         policyGroupBalancerTags[outboundTag]?.let { balancerTag ->
@@ -1412,6 +1581,22 @@ object CoreConfigManager {
 
         v2rayConfig.routing.rules.add(rule)
     }
+
+    /**
+     * True when the rule carries no matcher at all, i.e. it would match every connection.
+     */
+    private fun V2rayConfig.RoutingBean.RulesBean.hasNoCondition(): Boolean =
+        ip.isNullOrEmpty() &&
+                domain.isNullOrEmpty() &&
+                process.isNullOrEmpty() &&
+                port.isNullOrEmpty() &&
+                sourcePort.isNullOrEmpty() &&
+                network.isNullOrEmpty() &&
+                source.isNullOrEmpty() &&
+                user.isNullOrEmpty() &&
+                inboundTag.isNullOrEmpty() &&
+                protocol.isNullOrEmpty() &&
+                attrs.isNullOrEmpty()
 
     /**
      * Build balancer and probe settings from one policy-group strategy value.

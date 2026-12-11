@@ -78,21 +78,24 @@ object ZipUtil {
      */
     @Throws(IOException::class)
     fun unzipToFolder(zipFile: File, destDirectory: String): Boolean {
-        File(destDirectory).run {
-            if (!exists()) {
-                mkdirs()
-            }
+        val destRoot = File(destDirectory).canonicalFile
+        if (!destRoot.exists()) {
+            destRoot.mkdirs()
         }
         try {
             ZipFile(zipFile).use { zip ->
                 zip.entries().asSequence().forEach { entry ->
+                    val target = File(destRoot, entry.name).canonicalFile
+                    if (!target.path.startsWith(destRoot.path + File.separator)) {
+                        // Zip Slip guard: never write outside the destination directory.
+                        LogUtil.w(AppConfig.TAG, "Skipping zip entry outside destination: ${entry.name}")
+                        return@forEach
+                    }
                     zip.getInputStream(entry).use { input ->
-                        val filePath = destDirectory + File.separator + entry.name
                         if (!entry.isDirectory) {
-                            extractFile(input, filePath)
+                            extractFile(input, target)
                         } else {
-                            val dir = File(filePath)
-                            dir.mkdir()
+                            target.mkdir()
                         }
                     }
                 }
@@ -108,17 +111,18 @@ object ZipUtil {
      * Extract a file from an input stream.
      *
      * @param inputStream The input stream to read from.
-     * @param destFilePath The destination file path.
+     * @param destFile The destination file (already validated by the caller).
      * @throws IOException If an I/O error occurs.
      */
     @Throws(IOException::class)
-    private fun extractFile(inputStream: InputStream, destFilePath: String) {
-        val bos = BufferedOutputStream(FileOutputStream(destFilePath))
-        val bytesIn = ByteArray(BUFFER_SIZE)
-        var read: Int
-        while (inputStream.read(bytesIn).also { read = it } != -1) {
-            bos.write(bytesIn, 0, read)
+    private fun extractFile(inputStream: InputStream, destFile: File) {
+        destFile.parentFile?.mkdirs()
+        BufferedOutputStream(FileOutputStream(destFile)).use { bos ->
+            val bytesIn = ByteArray(BUFFER_SIZE)
+            var read: Int
+            while (inputStream.read(bytesIn).also { read = it } != -1) {
+                bos.write(bytesIn, 0, read)
+            }
         }
-        bos.close()
     }
 }

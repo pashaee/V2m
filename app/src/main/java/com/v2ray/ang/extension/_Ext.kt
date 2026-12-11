@@ -3,6 +3,7 @@ package com.v2ray.ang.extension
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import com.v2ray.ang.dto.entities.ProfileItem
 import com.v2ray.ang.enums.EConfigType
 import java.io.Serializable
 import java.net.URI
@@ -68,6 +69,18 @@ inline fun <reified T : Serializable> Intent.serializable(key: String): T? = whe
 fun EConfigType.isGroupType(): Boolean {
     return this == EConfigType.POLICYGROUP || this == EConfigType.PROXYCHAIN
 }
+
+/**
+ * Resolves the server port of a profile into a usable TCP/UDP port.
+ *
+ * Profiles come from share links, subscription payloads and manual editors, so the port is untrusted
+ * text: an empty, non-numeric or out-of-range value must never reach the outbound builders as a
+ * `NumberFormatException`.
+ *
+ * @return The port in `1..65535`, or null when the profile has no usable port.
+ */
+fun ProfileItem.resolvedPort(): Int? =
+    serverPort?.trim()?.toIntOrNull()?.takeIf { it in 1..65535 }
 
 /**
  * Checks if the config type is a complex type (Custom, PolicyGroup, or ProxyChain).

@@ -26,6 +26,7 @@ import com.v2ray.ang.dto.entities.SubscriptionCache
 import com.v2ray.ang.dto.entities.SubscriptionItem
 import com.v2ray.ang.dto.entities.WebDavConfig
 import com.v2ray.ang.util.JsonUtil
+import com.v2ray.ang.util.SecretCipher
 import com.v2ray.ang.util.Utils
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -98,6 +99,22 @@ object MmkvManager {
     private fun requireStorageWrite(success: Boolean, message: String) {
         if (!success) throw ProfileStorageException(message)
     }
+
+    /**
+     * Writes a confidential payload (profile, raw config, subscription, WebDAV credentials) encrypted with
+     * the Keystore-backed [SecretCipher] key.
+     */
+    private fun encodeSecure(storage: MMKV, key: String, value: String): Boolean =
+        storage.encode(key, SecretCipher.encrypt(value))
+
+    /**
+     * Reads a payload written by [encodeSecure].
+     *
+     * Values stored by older builds are plaintext and are returned unchanged, so the migration is lazy and
+     * never destroys existing data.
+     */
+    private fun decodeSecure(storage: MMKV, key: String): String? =
+        storage.decodeString(key)?.let { SecretCipher.decryptOrSelf(it) }
 
     private fun persistServerList(serverList: List<String>, subscriptionId: String): Boolean {
         return mainStorage.encode(serverListKey(subscriptionId), JsonUtil.toJson(serverList))
@@ -251,7 +268,7 @@ object MmkvManager {
         if (guid.isBlank()) {
             return null
         }
-        val json = profileFullStorage.decodeString(guid)
+        val json = decodeSecure(profileFullStorage, guid)
         if (json.isNullOrBlank()) {
             return null
         }
@@ -270,7 +287,7 @@ object MmkvManager {
         val key = guid.ifBlank { Utils.getUuid() }
         withProfileIndexLock {
             requireStorageWrite(
-                profileFullStorage.encode(key, JsonUtil.toJson(config)),
+                encodeSecure(profileFullStorage, key, JsonUtil.toJson(config)),
                 "Failed to save profile payload",
             )
 
@@ -335,12 +352,12 @@ object MmkvManager {
 
             profiles.forEach { (guid, profile) ->
                 requireStorageWrite(
-                    profileFullStorage.encode(guid, JsonUtil.toJson(profile)),
+                    encodeSecure(profileFullStorage, guid, JsonUtil.toJson(profile)),
                     "Failed to save profile payload",
                 )
                 rawConfigs[guid]?.let { raw ->
                     requireStorageWrite(
-                        serverRawStorage.encode(guid, raw),
+                        encodeSecure(serverRawStorage, guid, raw),
                         "Failed to save raw profile payload",
                     )
                 }
@@ -386,26 +403,34 @@ object MmkvManager {
      *
      * @param guid The server GUID.
      */
+    /**
+     * Removes the server configuration.
+     *
+     * Runs under the profile index lock so a concurrent save cannot resurrect the GUID, and drops all three
+     * payload stores (profile, affiliation and raw config) so nothing is leaked.
+     *
+     * @param guid The server GUID.
+     */
     fun removeServer(guid: String) {
         if (guid.isBlank()) {
             return
         }
 
-        // Get config to determine which subscription to update
-        val config = decodeServerConfig(guid)
-        val subId = getSubscriptionId(config?.subscriptionId)
+        withProfileIndexLock {
+            // Get config to determine which subscription to update
+            val config = decodeServerConfig(guid)
+            val subId = getSubscriptionId(config?.subscriptionId)
 
-        // Remove from appropriate server list
-        val serverList = decodeServerList(subId)
-        serverList.remove(guid)
-        encodeServerList(serverList, subId)
+            val serverList = decodeServerList(subId)
+            if (serverList.remove(guid)) {
+                persistServerList(serverList, subId)
+            }
 
-        // Clean up storage
-        if (getSelectServer() == guid) {
-            mainStorage.remove(KEY_SELECTED_SERVER)
+            if (getSelectServer() == guid) {
+                mainStorage.remove(KEY_SELECTED_SERVER)
+            }
+            removeProfilePayloads(listOf(guid))
         }
-        profileFullStorage.remove(guid)
-        serverAffStorage.remove(guid)
     }
 
     /**
@@ -414,20 +439,18 @@ object MmkvManager {
      * @param subscriptionId The subscription ID.
      */
     fun removeServerViaSubid(subscriptionId: String?) {
-        val subId = getSubscriptionId(subscriptionId)
-        val serverList = decodeServerList(subId)
+        withProfileIndexLock {
+            val subId = getSubscriptionId(subscriptionId)
+            val serverList = decodeServerList(subId).toList()
 
-        // Remove all servers in the list
-        serverList.forEach { guid ->
-            if (getSelectServer() == guid) {
+            val selectedServer = getSelectServer()
+            if (selectedServer != null && selectedServer in serverList) {
                 mainStorage.remove(KEY_SELECTED_SERVER)
             }
-            profileFullStorage.remove(guid)
-            serverAffStorage.remove(guid)
-        }
+            removeProfilePayloads(serverList)
 
-        serverList.clear()
-        encodeServerList(serverList, subId)
+            persistServerList(mutableListOf(), subId)
+        }
     }
 
     /**
@@ -438,20 +461,18 @@ object MmkvManager {
      */
     fun removeServers(guids: List<String>, subscriptionId: String) {
         if (guids.isEmpty()) return
-        val subId = getSubscriptionId(subscriptionId)
-        val serverList = decodeServerList(subId)
-        if (serverList.removeAll(guids)) {
-            encodeServerList(serverList, subId)
-        }
+        withProfileIndexLock {
+            val subId = getSubscriptionId(subscriptionId)
+            val serverList = decodeServerList(subId)
+            if (serverList.removeAll(guids.toSet())) {
+                persistServerList(serverList, subId)
+            }
 
-        val selectedServer = getSelectServer()
-        guids.forEach { guid ->
-            if (selectedServer == guid) {
+            val selectedServer = getSelectServer()
+            if (selectedServer != null && selectedServer in guids) {
                 mainStorage.remove(KEY_SELECTED_SERVER)
             }
-            profileFullStorage.remove(guid)
-            serverAffStorage.remove(guid)
-            serverRawStorage.remove(guid)
+            removeProfilePayloads(guids)
         }
     }
 
@@ -507,15 +528,23 @@ object MmkvManager {
      * @return The number of server configurations removed.
      */
     fun removeAllServer(): Int {
-        val count = profileFullStorage.allKeys()?.count() ?: 0
-        profileFullStorage.clearAll()
-        serverAffStorage.clearAll()
-        serverRawStorage.clearAll()
+        return withProfileIndexLock {
+            val count = profileFullStorage.allKeys()?.count() ?: 0
+            profileFullStorage.clearAll()
+            serverAffStorage.clearAll()
+            serverRawStorage.clearAll()
+            mainStorage.remove(KEY_SELECTED_SERVER)
 
-        decodeSubscriptions().forEach { sub ->
-            encodeServerList(mutableListOf(), sub.guid)
+            // Clear every group index that exists, plus the known subscriptions and the default group, so a
+            // stale index cannot point at a payload that no longer exists.
+            mainStorage.allKeys().orEmpty()
+                .filter { it.startsWith(KEY_SUB_SERVER_PREFIX) }
+                .forEach { key -> mainStorage.encode(key, JsonUtil.toJson(mutableListOf<String>())) }
+            persistServerList(mutableListOf(), DEFAULT_SUBSCRIPTION_ID)
+            decodeSubsList().forEach { subId -> persistServerList(mutableListOf(), subId) }
+
+            count
         }
-        return count
     }
 
     /**
@@ -553,7 +582,7 @@ object MmkvManager {
      * @param config The raw server configuration.
      */
     fun encodeServerRaw(guid: String, config: String) {
-        serverRawStorage.encode(guid, config)
+        encodeSecure(serverRawStorage, guid, config)
     }
 
     /**
@@ -563,7 +592,7 @@ object MmkvManager {
      * @return The raw server configuration.
      */
     fun decodeServerRaw(guid: String): String? {
-        return serverRawStorage.decodeString(guid)
+        return decodeSecure(serverRawStorage, guid)
     }
 
     /**
@@ -648,7 +677,7 @@ object MmkvManager {
 
         val subscriptions = mutableListOf<SubscriptionCache>()
         decodeSubsList().forEach { key ->
-            val json = subStorage.decodeString(key)
+            val json = decodeSecure(subStorage, key)
             if (!json.isNullOrBlank()) {
                 val item = JsonUtil.fromJsonSafe(json, SubscriptionItem::class.java) ?: SubscriptionItem()
                 subscriptions.add(SubscriptionCache(key, item))
@@ -679,7 +708,7 @@ object MmkvManager {
      */
     fun encodeSubscription(guid: String, subItem: SubscriptionItem) {
         val key = guid.ifBlank { Utils.getUuid() }
-        subStorage.encode(key, JsonUtil.toJson(subItem))
+        encodeSecure(subStorage, key, JsonUtil.toJson(subItem))
 
         val subsList = decodeSubsList()
         if (!subsList.contains(key)) {
@@ -695,7 +724,7 @@ object MmkvManager {
      * @return The subscription item.
      */
     fun decodeSubscription(subscriptionId: String): SubscriptionItem? {
-        val json = subStorage.decodeString(subscriptionId) ?: return null
+        val json = decodeSecure(subStorage, subscriptionId) ?: return null
         return JsonUtil.fromJsonSafe(json, SubscriptionItem::class.java)
     }
 
@@ -982,14 +1011,14 @@ object MmkvManager {
      * Encodes the WebDAV config as JSON into storage.
      */
     fun encodeWebDavConfig(config: WebDavConfig): Boolean {
-        return mainStorage.encode(KEY_WEBDAV_CONFIG, JsonUtil.toJson(config))
+        return encodeSecure(mainStorage, KEY_WEBDAV_CONFIG, JsonUtil.toJson(config))
     }
 
     /**
      * Decodes the WebDAV config from storage.
      */
     fun decodeWebDavConfig(): WebDavConfig? {
-        val json = mainStorage.decodeString(KEY_WEBDAV_CONFIG) ?: return null
+        val json = decodeSecure(mainStorage, KEY_WEBDAV_CONFIG) ?: return null
         return JsonUtil.fromJsonSafe(json, WebDavConfig::class.java)
     }
 

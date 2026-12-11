@@ -40,7 +40,7 @@
     "protocol": "tun",
     "settings": {
       "name": "xray0",
-      "MTU": 1500,
+      "mtu": 1500,
       "userLevel": 8
     },
     "sniffing": {

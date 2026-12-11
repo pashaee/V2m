@@ -410,6 +410,16 @@ object AngConfigManager {
                 return null
             }
 
+            // The QUIC transport is not implemented by the builder (no quicSettings are emitted), so a
+            // `type=quic` link would produce a config the core cannot use. Reject it at import time.
+            if (config.network?.equals("quic", ignoreCase = true) == true) {
+                LogUtil.w(
+                    AppConfig.TAG,
+                    "Config '${config.remarks}' uses the unsupported quic transport, skipped"
+                )
+                return null
+            }
+
             // Apply filter
             if (subItem?.filter.isNotNullEmpty() && config.remarks.isNotNullEmpty()) {
                 val matched = Regex(pattern = subItem?.filter.orEmpty())

@@ -1,0 +1,40 @@
+{
+  "tag": "proxy",
+  "protocol": "vless",
+  "settings": {
+    "address": "203.0.113.10",
+    "port": 443,
+    "level": 8,
+    "id": "11111111-2222-3333-4444-555555555555",
+    "encryption": "none",
+    "flow": "xtls-rprx-vision"
+  },
+  "streamSettings": {
+    "network": "tcp",
+    "security": "reality",
+    "tcpSettings": {
+      "header": {
+        "type": "none"
+      }
+    },
+    "realitySettings": {
+      "allowInsecure": false,
+      "serverName": "masquerade.example.com",
+      "fingerprint": "chrome",
+      "publicKey": "PUBKEY_PLACEHOLDER_43_CHARS_BASE64URL_XXXXXX",
+      "shortId": "0123456789abcdef",
+      "spiderX": "/"
+    },
+    "sockopt": {
+      "tcpKeepAliveIdle": 25,
+      "tcpKeepAliveInterval": 10,
+      "tcpFastOpen": false
+    }
+  },
+  "mux": {
+    "enabled": true,
+    "concurrency": -1,
+    "xudpConcurrency": 8,
+    "xudpProxyUDP443": "skip"
+  }
+}

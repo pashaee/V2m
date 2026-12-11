@@ -17,9 +17,30 @@ import java.net.MalformedURLException
 import java.net.Proxy
 import java.net.URI
 import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 object HttpUtil {
+
+    /** Upper bound for one hostname resolution; the system resolver has no timeout of its own. */
+    private const val DNS_TIMEOUT_MS = 1_500L
+
+    /** How long a successful resolution stays valid for configuration generation. */
+    private const val DNS_CACHE_TTL_MS = 5 * 60 * 1_000L
+
+    /** Simple guard against unbounded growth of the resolution cache. */
+    private const val DNS_CACHE_MAX_ENTRIES = 256
+
+    /** Bounded pool so a stalled resolver can never block the caller indefinitely. */
+    private val dnsExecutor = Executors.newFixedThreadPool(2) { runnable ->
+        Thread(runnable, "dns-resolver").apply { isDaemon = true }
+    }
+
+    private data class CachedResolution(val ips: List<String>, val timestamp: Long)
+
+    private val dnsCache = ConcurrentHashMap<String, CachedResolution>()
 
     /**
      * Converts the domain part of a URL string to its IDN (Punycode, ASCII Compatible Encoding) format.
@@ -70,16 +91,22 @@ object HttpUtil {
      * @return The resolved IP address or the original input (if it's already an IP or resolution fails)
      */
     fun resolveHostToIP(host: String, ipv6Preferred: Boolean = false): List<String>? {
-        try {
-            // If it's already an IP address, return it as a list
-            if (Utils.isPureIpAddress(host)) {
-                return null
-            }
+        // If it's already an IP address, return it as a list
+        if (Utils.isPureIpAddress(host)) {
+            return null
+        }
 
-            // Get all IP addresses
+        val cacheKey = "$host|$ipv6Preferred"
+        val cached = dnsCache[cacheKey]
+        val now = System.currentTimeMillis()
+        if (cached != null && now - cached.timestamp < DNS_CACHE_TTL_MS) {
+            return cached.ips
+        }
+
+        val task = dnsExecutor.submit<List<String>?> {
             val addresses = InetAddress.getAllByName(host)
             if (addresses.isEmpty()) {
-                return null
+                return@submit null
             }
 
             // Sort addresses based on preference
@@ -89,15 +116,30 @@ object HttpUtil {
                 addresses.sortedWith(compareBy { it is Inet6Address })
             }
 
-            val ipList = sortedAddresses.mapNotNull { it.hostAddress }
+            sortedAddresses.mapNotNull { it.hostAddress }
+        }
 
-            LogUtil.i(AppConfig.TAG, "Resolved IPs for $host: ${ipList.joinToString()}")
-
-            return ipList
+        val ipList = try {
+            task.get(DNS_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        } catch (e: TimeoutException) {
+            task.cancel(true)
+            LogUtil.w(AppConfig.TAG, "DNS resolution timed out for $host after ${DNS_TIMEOUT_MS}ms")
+            return cached?.ips
         } catch (e: Exception) {
             LogUtil.e(AppConfig.TAG, "Failed to resolve host to IP", e)
+            return cached?.ips
+        }
+
+        if (ipList.isNullOrEmpty()) {
             return null
         }
+
+        LogUtil.i(AppConfig.TAG, "Resolved IPs for $host: ${ipList.joinToString()}")
+        dnsCache[cacheKey] = CachedResolution(ipList, now)
+        if (dnsCache.size > DNS_CACHE_MAX_ENTRIES) {
+            dnsCache.clear()
+        }
+        return ipList
     }
 
 

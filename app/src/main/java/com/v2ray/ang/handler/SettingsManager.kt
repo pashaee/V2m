@@ -34,6 +34,9 @@ import kotlin.random.Random
 
 object SettingsManager {
 
+    /** Highest usable TCP/UDP port. */
+    private const val MAX_PORT = 65535
+
     @Volatile
     private var runtimeSocksPort: Int? = null
 
@@ -331,7 +334,11 @@ object SettingsManager {
      * @return The HTTP port.
      */
     fun getHttpPort(): Int {
-        return getSocksPort() + if (Utils.isXray()) 0 else 1
+        // The core always exposes a dedicated HTTP inbound one port above the SOCKS/mixed listener so
+        // that platform features using an HTTP proxy (VpnService.Builder.setHttpProxy, geo lookup,
+        // subscription updates through the tunnel) have something to talk to.
+        val socksPort = getSocksPort()
+        return if (socksPort >= MAX_PORT) socksPort else socksPort + 1
     }
 
     private fun IsDynamicSocksPort(): Boolean {
@@ -370,9 +377,12 @@ object SettingsManager {
     }
 
     /**
-     * Get domestic DNS servers from preference.
-     * @return A list of domestic DNS servers.
+     * Domestic (split) DNS is intentionally NOT supported: on Iranian networks every query must leave
+     * through the tunnel, and a domestic resolver is unreachable from inside it.
+     *
+     * @deprecated Kept for source compatibility only; no caller exists and none should be added.
      */
+    @Deprecated("Split DNS is intentionally not supported: all DNS must go through the tunnel")
     fun getDomesticDnsServers(): List<String> {
         val domesticDns =
             MmkvManager.decodeSettingsString(AppConfig.PREF_DOMESTIC_DNS) ?: AppConfig.DNS_DIRECT
@@ -433,8 +443,58 @@ object SettingsManager {
      * Retrieves the currently selected VPN interface address configuration.
      */
     fun getCurrentVpnInterfaceAddressConfig(): VpnInterfaceAddressConfig {
-        val selectedIndex = MmkvManager.decodeSettingsString(AppConfig.PREF_VPN_INTERFACE_ADDRESS_CONFIG_INDEX, "0")?.toInt()
-        return VpnInterfaceAddressConfig.getConfigByIndex(selectedIndex ?: 0)
+        val rawIndex = MmkvManager.decodeSettingsString(AppConfig.PREF_VPN_INTERFACE_ADDRESS_CONFIG_INDEX, "0")
+        val selectedIndex = rawIndex?.trim()?.toIntOrNull()
+        if (selectedIndex == null) {
+            LogUtil.w(
+                AppConfig.TAG,
+                "Invalid VPN interface address config index '$rawIndex', falling back to OPTION_1"
+            )
+        }
+        val config = VpnInterfaceAddressConfig.getConfigByIndex(selectedIndex ?: 0)
+        if (selectedIndex == null) {
+            MmkvManager.encodeSettings(
+                AppConfig.PREF_VPN_INTERFACE_ADDRESS_CONFIG_INDEX,
+                VpnInterfaceAddressConfig.OPTION_1.ordinal.toString()
+            )
+        }
+        return config
+    }
+
+    /**
+     * Reads an integer setting with validation and a clamped range.
+     *
+     * Values are stored as raw strings and edited through free-text dialogs, so a malformed value must never
+     * reach arithmetic/JSON generation: it is replaced by [default] and logged.
+     *
+     * @param key The settings key.
+     * @param default The value used when the setting is missing, blank or not a number.
+     * @param min Lower bound applied to a valid value.
+     * @param max Upper bound applied to a valid value.
+     * @param label Human readable name used in the warning log.
+     * @return The validated integer.
+     */
+    fun getIntSetting(
+        key: String,
+        default: Int,
+        min: Int = Int.MIN_VALUE,
+        max: Int = Int.MAX_VALUE,
+        label: String = key
+    ): Int {
+        val raw = MmkvManager.decodeSettingsString(key)
+        if (raw.isNullOrBlank()) {
+            return default
+        }
+        val parsed = raw.trim().toIntOrNull()
+        if (parsed == null) {
+            LogUtil.w(AppConfig.TAG, "$label '$raw' invalid, using default $default")
+            return default
+        }
+        val clamped = parsed.coerceIn(min, max)
+        if (clamped != parsed) {
+            LogUtil.w(AppConfig.TAG, "$label '$raw' out of range ($min..$max), using $clamped")
+        }
+        return clamped
     }
 
     /**
@@ -505,7 +565,14 @@ object SettingsManager {
         ensureDefaultValue(AppConfig.PREF_DELAY_TEST_URL, AppConfig.DELAY_TEST_URL)
         ensureDefaultValue(AppConfig.PREF_IP_API_URL, AppConfig.IP_API_URL)
         ensureDefaultValue(AppConfig.PREF_HEV_TUNNEL_RW_TIMEOUT, AppConfig.HEVTUN_RW_TIMEOUT)
-        ensureDefaultValue(AppConfig.PREF_MUX_CONCURRENCY, "8")
+        ensureDefaultValue(AppConfig.PREF_MUX_CONCURRENCY, "4")
+        ensureDefaultValue(AppConfig.PREF_QUIC_POLICY, "proxy")
+        ensureDefaultValue(AppConfig.PREF_TCP_KEEPALIVE_IDLE, "25")
+        ensureDefaultValue(AppConfig.PREF_TCP_KEEPALIVE_INTERVAL, "10")
+        ensureDefaultValue(AppConfig.PREF_CONN_IDLE, "300")
+        ensureDefaultValue(AppConfig.PREF_FRAGMENT_PROFILE, "default")
+        ensureDefaultValue(AppConfig.PREF_GRPC_IDLE_TIMEOUT, "60")
+        ensureDefaultValue(AppConfig.PREF_GRPC_HEALTH_TIMEOUT, "20")
         ensureDefaultValue(AppConfig.PREF_MUX_XUDP_CONCURRENCY, "8")
         ensureDefaultValue(AppConfig.PREF_FRAGMENT_LENGTH, "50-100")
         ensureDefaultValue(AppConfig.PREF_FRAGMENT_INTERVAL, "10-20")

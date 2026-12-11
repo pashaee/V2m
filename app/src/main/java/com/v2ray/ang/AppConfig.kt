@@ -90,16 +90,80 @@ object AppConfig {
     const val PREF_AUTO_SORT_AFTER_TEST = "pref_auto_sort_after_test"
     const val PREF_REAL_PING_CONCURRENCY = "pref_real_ping_concurrency"
 
+    /** Version string of the bundled core, cached by the daemon so the UI process never loads the native library. */
+    const val PREF_CORE_VERSION = "pref_core_version"
+
+    /** QUIC/HTTP3 policy: proxy (default), block (force TCP) or direct. */
+    const val PREF_QUIC_POLICY = "pref_quic_policy"
+
+    /** Applies the `noise` mask to UDP (off by default: it can corrupt QUIC). */
+    const val PREF_FRAGMENT_UDP_NOISE = "pref_fragment_udp_noise"
+
+    /** Fragment preset: default (50-100/10-20) or mobile (100-200/5-10). */
+    const val PREF_FRAGMENT_PROFILE = "pref_fragment_profile"
+
+    /** TCP keep-alive idle time in seconds; Iranian carrier NATs are aggressive (default 25). */
+    const val PREF_TCP_KEEPALIVE_IDLE = "pref_tcp_keepalive_idle"
+
+    /** TCP keep-alive interval in seconds (default 10). */
+    const val PREF_TCP_KEEPALIVE_INTERVAL = "pref_tcp_keepalive_interval"
+
+    /** TCP Fast Open; off by default because Iranian middleboxes often drop SYNs with data. */
+    const val PREF_TCP_FAST_OPEN = "pref_tcp_fast_open"
+
+    /** Connection idle timeout of the core policy level (default 300 s). */
+    const val PREF_CONN_IDLE = "pref_conn_idle"
+
+    /** gRPC transport idle timeout in seconds (default 60). */
+    const val PREF_GRPC_IDLE_TIMEOUT = "pref_grpc_idle_timeout"
+
+    /** gRPC transport health-check timeout in seconds (default 20). */
+    const val PREF_GRPC_HEALTH_TIMEOUT = "pref_grpc_health_timeout"
+
+    /** Routes the Telegram IP ranges through the proxy before any direct/private rule (default on). */
+    const val PREF_TELEGRAM_ROUTING = "pref_telegram_routing"
+
+    /** One-release opt-out for the legacy hand-written VLESS+TLS config path. */
+    const val PREF_LEGACY_CUSTOM_VLESS = "pref_legacy_custom_vless"
+
     /** Cache keys. */
     const val CACHE_SUBSCRIPTION_ID = "cache_subscription_id"
 
     /** Protocol identifiers. */
     const val PROTOCOL_FREEDOM = "freedom"
 
+    /** Tag of the built-in DNS outbound. */
+    const val TAG_DNS_OUT = "dns-out"
+
+    /**
+     * Telegram (MTProto) IP ranges.
+     *
+     * MTProto carries no SNI/hostname, so domain sniffing and `geosite:` rules can never match it. These ranges
+     * (the officially published subset used by v2rayNG-family clients) plus `geoip:telegram` are routed to the
+     * proxy *before* any direct/private rule so that Telegram never falls back to a direct connection and gets
+     * stuck on "Connecting" on Iranian mobile networks.
+     */
+    val TELEGRAM_CIDRS = arrayListOf(
+        "91.108.4.0/22",
+        "91.108.8.0/22",
+        "91.108.12.0/22",
+        "91.108.16.0/22",
+        "91.108.20.0/22",
+        "91.108.56.0/22",
+        "149.154.160.0/20",
+        "185.76.151.0/24",
+    )
+
     /** Broadcast actions. */
     const val BROADCAST_ACTION_SERVICE = "$ANG_PACKAGE.action.service"
     const val BROADCAST_ACTION_ACTIVITY = "$ANG_PACKAGE.action.activity"
     const val BROADCAST_ACTION_WIDGET_CLICK = "$ANG_PACKAGE.action.widget.click"
+
+    /**
+     * Signature-level permission that protects the internal control channel between the UI process,
+     * the daemon process and the `:bg` worker process.
+     */
+    const val PERMISSION_INTERNAL = "$ANG_PACKAGE.permission.INTERNAL"
 
     /** Tasker extras. */
     const val TASKER_EXTRA_BUNDLE = "com.twofortyfouram.locale.intent.extra.BUNDLE"

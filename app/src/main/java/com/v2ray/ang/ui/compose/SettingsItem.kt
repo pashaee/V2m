@@ -132,7 +132,9 @@ fun SettingsEditItem(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     isPassword: Boolean = false,
-    keyboardNumber: Boolean = false
+    keyboardNumber: Boolean = false,
+    validator: ((String) -> Boolean)? = null,
+    validationError: String? = null
 ) {
     var showDialog by remember { mutableStateOf(false) }
     val description = if (isPassword) {
@@ -154,6 +156,7 @@ fun SettingsEditItem(
 
     if (showDialog) {
         var text by remember { mutableStateOf(value) }
+        var errorText by remember { mutableStateOf<String?>(null) }
         InputDialog(
             title = title,
             fields = listOf(
@@ -163,10 +166,23 @@ fun SettingsEditItem(
                     visualTransformation = VisualTransformation.None
                 )
             ),
-            onFieldChange = { _, v -> text = v },
+            onFieldChange = { _, v ->
+                text = v
+                errorText = null
+            },
             confirmText = stringResource(R.string.action_ok),
             dismissText = stringResource(R.string.action_cancel),
-            onConfirm = { showDialog = false; onValueChanged(text) },
+            errorText = errorText,
+            onConfirm = {
+                if (validator == null || validator(text)) {
+                    showDialog = false
+                    errorText = null
+                    onValueChanged(text)
+                } else {
+                    // Keep the dialog open so the invalid value can never be persisted.
+                    errorText = validationError
+                }
+            },
             onDismiss = { showDialog = false }
         )
     }

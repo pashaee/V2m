@@ -2,6 +2,7 @@ package com.v2ray.ang.core
 
 import android.content.Context
 import com.v2ray.ang.AppConfig
+import com.v2ray.ang.handler.MmkvManager
 import com.v2ray.ang.util.LogUtil
 import com.v2ray.ang.util.Utils
 import go.Seq
@@ -33,6 +34,8 @@ object CoreNativeManager {
                 val deviceId = Utils.getDeviceIdForXUDPBaseKey()
                 Libv2ray.initCoreEnv(assetPath, deviceId)
                 LogUtil.i(AppConfig.TAG, "V2Ray core environment initialized successfully")
+                // Cache the version for the UI process: About/CheckUpdate must not load libgojni themselves.
+                cacheCoreVersion()
             } catch (e: Exception) {
                 LogUtil.e(AppConfig.TAG, "Failed to initialize V2Ray core environment", e)
                 initialized.set(false)
@@ -40,6 +43,20 @@ object CoreNativeManager {
             }
         } else {
             LogUtil.d(AppConfig.TAG, "V2Ray core environment already initialized, skipping")
+        }
+    }
+
+    /**
+     * Stores the core version in MMKV so screens can display it without touching the native library.
+     */
+    private fun cacheCoreVersion() {
+        try {
+            val version = getLibVersion()
+            if (version.isNotBlank() && version != "Unknown") {
+                MmkvManager.encodeSettings(AppConfig.PREF_CORE_VERSION, version)
+            }
+        } catch (e: Exception) {
+            LogUtil.w(AppConfig.TAG, "Failed to cache core version", e)
         }
     }
 
@@ -52,6 +69,15 @@ object CoreNativeManager {
         }
     }
 
+
+    /**
+     * Version string of the bundled core, read from the value cached by [initCoreEnv].
+     *
+     * The UI process must not load the Go runtime just to display a version string.
+     */
+    fun cachedVersion(): String =
+        MmkvManager.decodeSettingsString(AppConfig.PREF_CORE_VERSION)?.takeIf { it.isNotBlank() }
+            ?: "Unknown"
 
     /**
      * Get V2Ray core version.

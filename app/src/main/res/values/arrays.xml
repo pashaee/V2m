@@ -223,4 +223,25 @@
     </string-array>
 
 
+    <string-array name="quic_policy_entries" translatable="false">
+        <item>proxy</item>
+        <item>block</item>
+        <item>direct</item>
+    </string-array>
+
+    <string-array name="quic_policy_value" translatable="false">
+        <item>proxy</item>
+        <item>block</item>
+        <item>direct</item>
+    </string-array>
+
+    <string-array name="fragment_profile_entries" translatable="false">
+        <item>default</item>
+        <item>mobile</item>
+    </string-array>
+
+    <string-array name="fragment_profile_value" translatable="false">
+        <item>default</item>
+        <item>mobile</item>
+    </string-array>
 </resources>

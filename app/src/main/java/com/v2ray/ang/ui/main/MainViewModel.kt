@@ -102,8 +102,13 @@ class MainViewModel(
                 updateRunningState(true)
             }
 
-            MainServiceEvent.StateStartFailure -> {
-                toastError(R.string.toast_services_failure)
+            is MainServiceEvent.StateStartFailure -> {
+                val reason = event.reason.trim()
+                if (reason.isEmpty()) {
+                    toastError(R.string.toast_services_failure)
+                } else {
+                    toastError(getString(R.string.toast_services_failure) + ": " + reason)
+                }
                 updateRunningState(false)
             }
 
@@ -112,11 +117,17 @@ class MainViewModel(
                 _uiState.update { it.copy(status = MainStatus.ConnectionTest(event.result)) }
             }
 
-            MainServiceEvent.MeasureConfigSuccess -> {
-                viewModelScope.launch(ioDispatcher) {
-                    val gid = testingGroupId ?: uiState.value.selectedGroupId
-                    cacheMutex.withLock { groupDataCache.remove(gid) }
-                    updateGroupUi(gid, loadGroup(gid, forceRefresh = true))
+            is MainServiceEvent.MeasureConfigSuccess -> {
+                // Patch the single row instead of reloading the whole group (was O(n²) per batch).
+                val gid = testingGroupId ?: uiState.value.selectedGroupId
+                mutableServersForGroup(gid).update { current ->
+                    current.map { server ->
+                        if (server.guid == event.guid) {
+                            server.copy(testDelayMillis = event.delayMillis)
+                        } else {
+                            server
+                        }
+                    }
                 }
             }
 

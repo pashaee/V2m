@@ -122,7 +122,8 @@ fun InputDialog(
     confirmText: String,
     dismissText: String,
     onConfirm: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    errorText: String? = null
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -150,6 +151,13 @@ fun InputDialog(
                             )
                         ),
                         modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (!errorText.isNullOrEmpty()) {
+                    Text(
+                        text = errorText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
                     )
                 }
             }

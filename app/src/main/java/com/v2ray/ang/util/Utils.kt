@@ -1,9 +1,11 @@
 package com.v2ray.ang.util
 
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.os.Build
 import android.os.LocaleList
 import android.provider.Settings
@@ -442,10 +444,35 @@ object Utils {
     }
 
     /**
+     * Registers an internal (app-only) broadcast receiver.
+     *
+     * The control channel carries commands such as MSG_STATE_STOP / MSG_STATE_RESTART, so it must not be
+     * reachable from other applications. On API 33+ the receiver is registered as NOT_EXPORTED; on older
+     * releases the signature-level [AppConfig.PERMISSION_INTERNAL] is enforced by the framework instead
+     * (dynamic receivers are exported by default before API 33).
+     *
+     * @param context The context used for registration.
+     * @param receiver The receiver to register.
+     * @param filter The intent filter.
+     */
+    fun registerInternalReceiver(context: Context, receiver: BroadcastReceiver, filter: IntentFilter) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        } else {
+            // Before API 33 a dynamically registered receiver is exported by default, so the
+            // signature-level permission is what keeps other applications out.
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            context.registerReceiver(receiver, filter, AppConfig.PERMISSION_INTERNAL, null)
+        }
+    }
+
+    /**
      * Get the receiver flags based on the Android version.
      *
      * @return The receiver flags.
+     * @deprecated The control channel must not be exported; use [registerInternalReceiver].
      */
+    @Deprecated("Use registerInternalReceiver", ReplaceWith("registerInternalReceiver(context, receiver, filter)"))
     fun receiverFlags(): Int = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         ContextCompat.RECEIVER_EXPORTED
     } else {
@@ -453,9 +480,10 @@ object Utils {
     }
 
     /**
-     * Check if the package is Xray.
+     * Checks whether the bundled core is Xray.
      *
-     * @return True if the package is Xray, false otherwise.
+     * Kept for diagnostics: runtime decisions (for example which inbounds to generate) must not depend on
+     * the application id, they inspect the actual configuration instead.
      */
     fun isXray(): Boolean = BuildConfig.APPLICATION_ID.startsWith("com.v2ray.ang")
 

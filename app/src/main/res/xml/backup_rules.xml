@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Auto Backup (Android 11 and below).
+
+    files/mmkv holds server passwords, UUIDs, WireGuard private keys, subscription tokens and WebDAV
+    credentials. Even though payloads are encrypted with a Keystore key that never leaves the device, the
+    stores must not be copied into a cloud backup or restored on another device.
+-->
+<full-backup-content>
+    <exclude
+        domain="file"
+        path="mmkv" />
+    <exclude
+        domain="file"
+        path="assets" />
+    <exclude
+        domain="root"
+        path="." />
+</full-backup-content>

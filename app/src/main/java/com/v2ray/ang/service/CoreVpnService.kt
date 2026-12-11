@@ -10,7 +10,7 @@ import android.net.ProxyInfo
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
-import android.os.StrictMode
+import android.os.SystemClock
 import com.v2ray.ang.AppConfig
 import com.v2ray.ang.AppConfig.LOOPBACK
 import com.v2ray.ang.BuildConfig
@@ -22,14 +22,27 @@ import com.v2ray.ang.handler.AppLocaleManager
 import com.v2ray.ang.handler.MmkvManager
 import com.v2ray.ang.handler.NotificationManager
 import com.v2ray.ang.handler.SettingsManager
+import com.v2ray.ang.helper.MessageHelper
 import com.v2ray.ang.root.RootLanSharing
 import com.v2ray.ang.util.LogUtil
 import com.v2ray.ang.util.Utils
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import java.lang.ref.SoftReference
 import java.util.concurrent.atomic.AtomicBoolean
 
 @SuppressLint("VpnServicePolicy")
 class CoreVpnService : VpnService(), ServiceControl {
+    private companion object {
+        /** A start that holds the lock longer than this is considered stuck and may be superseded. */
+        const val START_LOCK_STALE_MS = 90_000L
+    }
+
     @Volatile
     private var mInterface: ParcelFileDescriptor? = null
 
@@ -39,14 +52,26 @@ class CoreVpnService : VpnService(), ServiceControl {
     @Volatile
     private var tun2SocksService: Tun2SocksControl? = null
 
-    private val isStartingLock = AtomicBoolean(false)
+    /**
+     * Dedicated, single-threaded scope for the whole tunnel bootstrap.
+     *
+     * Config synthesis (MMKV reads, DNS resolution) and [CoreServiceManager.startCoreLoop] are blocking,
+     * so they must never run on the service main thread.
+     */
+    private val worker = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+
+    /** Coroutine-safe replacement for the previous `AtomicBoolean` start lock. */
+    private val startLock = Mutex()
+
+    /** Elapsed-realtime stamp of the current lock holder, used to recover from a stale lock. */
+    @Volatile
+    private var startLockAcquiredElapsed = 0L
+
     private val isStoppingLock = AtomicBoolean(false)
 
     override fun onCreate() {
         super.onCreate()
         LogUtil.i(AppConfig.TAG, "StartCore-VPN: Service created")
-        val policy = StrictMode.ThreadPolicy.Builder().permitAll().build()
-        StrictMode.setThreadPolicy(policy)
         CoreServiceManager.serviceControl = SoftReference(this)
     }
 
@@ -57,13 +82,13 @@ class CoreVpnService : VpnService(), ServiceControl {
 
     override fun onDestroy() {
         LogUtil.i(AppConfig.TAG, "StartCore-VPN: Service destroyed")
+        worker.cancel()
         if (isRunning || CoreServiceManager.isRunning() || mInterface != null || tun2SocksService != null) {
             stopAllService(isForced = false)
         } else {
             closeVpnInterfaceSafely()
             NotificationManager.cancelNotification()
         }
-        unlockStart()
         if (CoreServiceManager.serviceControl?.get() === this) {
             CoreServiceManager.serviceControl = null
         }
@@ -71,6 +96,8 @@ class CoreVpnService : VpnService(), ServiceControl {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Only the foreground notification is posted here: it must happen within the FGS deadline.
+        // The tunnel bootstrap itself is blocking and runs on [worker].
         NotificationManager.ensureForeground()
         val isSystemVpnStart = intent == null || intent.action == SERVICE_INTERFACE
 
@@ -80,28 +107,53 @@ class CoreVpnService : VpnService(), ServiceControl {
             return START_STICKY
         }
 
-        if (isSystemVpnStart) {
-            unlockStart()
+        val now = SystemClock.elapsedRealtime()
+        if (isSystemVpnStart && startLockAcquiredElapsed > 0L &&
+            now - startLockAcquiredElapsed > START_LOCK_STALE_MS
+        ) {
+            // The system restarted a VPN that never finished starting: drop the stale lock.
+            LogUtil.w(AppConfig.TAG, "StartCore-VPN: Clearing stale start lock")
+            startLockAcquiredElapsed = 0L
+            startLock.unlock()
         }
 
-        if (!tryLockStart()) {
+        if (!startLock.tryLock()) {
             LogUtil.w(AppConfig.TAG, "StartCore-VPN: Start already in progress")
             return if (isRunning) START_STICKY else START_NOT_STICKY
         }
+        startLockAcquiredElapsed = now
 
         LogUtil.i(AppConfig.TAG, "StartCore-VPN: Service command received, systemVpnStart=$isSystemVpnStart")
-        return try {
-            if (!setupVpnService()) {
-                stopSelf()
-                START_NOT_STICKY
-            } else if (!startCoreInternal()) {
-                START_NOT_STICKY
-            } else {
-                START_STICKY
+        worker.launch {
+            try {
+                LogUtil.i(AppConfig.TAG, "Start core on thread: ${Thread.currentThread().name}")
+                if (!setupVpnService()) {
+                    MessageHelper.sendMsg2UI(
+                        this@CoreVpnService,
+                        AppConfig.MSG_STATE_START_FAILURE,
+                        "Failed to prepare the VPN interface"
+                    )
+                    stopSelf()
+                } else if (!startCoreInternal()) {
+                    stopAllService(isForced = false)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                LogUtil.e(
+                    AppConfig.TAG,
+                    "StartCore-VPN: Start failed on thread ${Thread.currentThread().name}",
+                    e
+                )
+                stopAllService(isForced = false)
+            } finally {
+                startLockAcquiredElapsed = 0L
+                startLock.unlock()
             }
-        } finally {
-            unlockStart()
         }
+
+        // The outcome is reported through MSG_STATE_START_SUCCESS / MSG_STATE_START_FAILURE.
+        return START_STICKY
     }
 
     override fun getService(): Service = this
@@ -232,7 +284,12 @@ class CoreVpnService : VpnService(), ServiceControl {
         if (validDnsServers.isNotEmpty()) {
             validDnsServers.forEach { builder.addDnsServer(it) }
         } else {
+            val configured = SettingsManager.getVpnDnsServers().joinToString(",")
             val fallbackDns = AppConfig.DNS_VPN.takeIf { Utils.isPureIpAddress(it) } ?: "1.1.1.1"
+            LogUtil.w(
+                AppConfig.TAG,
+                "VPN DNS '$configured' contains no IP address, falling back to $fallbackDns"
+            )
             builder.addDnsServer(fallbackDns)
         }
     }
@@ -356,7 +413,6 @@ class CoreVpnService : VpnService(), ServiceControl {
             return
         }
         try {
-            unlockStart()
             isRunning = false
 
             stopTun2SocksSafely()
@@ -378,16 +434,5 @@ class CoreVpnService : VpnService(), ServiceControl {
         } finally {
             isStoppingLock.set(false)
         }
-    }
-
-    fun tryLockStart(): Boolean {
-        val locked = isStartingLock.compareAndSet(false, true)
-        LogUtil.d(AppConfig.TAG, "StartCore-VPN: tryLockStart -> $locked")
-        return locked
-    }
-
-    fun unlockStart() {
-        isStartingLock.set(false)
-        LogUtil.d(AppConfig.TAG, "StartCore-VPN: unlockStart")
     }
 }

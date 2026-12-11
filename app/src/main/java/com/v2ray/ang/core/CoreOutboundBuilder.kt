@@ -9,7 +9,9 @@ import com.v2ray.ang.enums.EConfigType
 import com.v2ray.ang.enums.NetworkType
 import com.v2ray.ang.extension.isNotNullEmpty
 import com.v2ray.ang.extension.nullIfBlank
+import com.v2ray.ang.extension.resolvedPort
 import com.v2ray.ang.handler.MmkvManager
+import com.v2ray.ang.handler.SettingsManager
 import com.v2ray.ang.util.HttpUtil
 import com.v2ray.ang.util.JsonUtil
 import com.v2ray.ang.util.LogUtil
@@ -20,6 +22,13 @@ import com.v2ray.ang.util.Utils
  * Most protocol builders mirror the previous *Fmt.toOutbound behavior.
  */
 object CoreOutboundBuilder {
+
+    private const val VISION_FLOW = "xtls-rprx-vision"
+    private const val VISION_FLOW_UDP443 = "xtls-rprx-vision-udp443"
+
+    /** Defaults tuned for Iranian mobile networks (aggressive carrier NAT). */
+    private const val DEFAULT_TCP_KEEPALIVE_IDLE = 25
+    private const val DEFAULT_TCP_KEEPALIVE_INTERVAL = 10
 
     /** Dispatches a profile to protocol-specific outbound builder. */
     fun convert(profileItem: ProfileItem): OutboundBean? {
@@ -41,10 +50,28 @@ object CoreOutboundBuilder {
         return outbound
     }
 
+    /**
+     * Resolves the port of a profile and logs a warning when it is unusable.
+     *
+     * Guarding the port here keeps one malformed profile (empty/garbage port, e.g. from a broken share
+     * link or subscription entry) from aborting the whole configuration with a NumberFormatException.
+     */
+    private fun resolvePortOrSkip(profileItem: ProfileItem): Int? {
+        val port = profileItem.resolvedPort()
+        if (port == null) {
+            LogUtil.w(
+                AppConfig.TAG,
+                "${profileItem.configType} '${profileItem.remarks}' has invalid port, skipped " +
+                        "(value='${profileItem.serverPort.orEmpty()}')"
+            )
+        }
+        return port
+    }
+
     /** Applies global outbound options (mux, protocol-specific tweaks, etc.). */
     private fun updateOutboundWithGlobalSettings(outbound: OutboundBean): Boolean {
         try {
-            var muxEnabled = MmkvManager.decodeSettingsBool(AppConfig.PREF_MUX_ENABLED, false)
+            var muxEnabled = CoreSettings.source.bool(AppConfig.PREF_MUX_ENABLED, false)
             val protocol = outbound.protocol
             if (protocol.equals(EConfigType.SHADOWSOCKS.name, true)
                 || protocol.equals(EConfigType.SOCKS.name, true)
@@ -61,9 +88,21 @@ object CoreOutboundBuilder {
 
             if (muxEnabled) {
                 outbound.mux?.enabled = true
-                outbound.mux?.concurrency = MmkvManager.decodeSettingsString(AppConfig.PREF_MUX_CONCURRENCY, "8").orEmpty().toInt()
-                outbound.mux?.xudpConcurrency = MmkvManager.decodeSettingsString(AppConfig.PREF_MUX_XUDP_CONCURRENCY, "16").orEmpty().toInt()
-                outbound.mux?.xudpProxyUDP443 = MmkvManager.decodeSettingsString(AppConfig.PREF_MUX_XUDP_QUIC, "reject")
+                outbound.mux?.concurrency = CoreSettings.source.int(
+                    key = AppConfig.PREF_MUX_CONCURRENCY,
+                    default = 4,
+                    min = -1,
+                    max = 1024,
+                    label = "Mux concurrency"
+                )
+                outbound.mux?.xudpConcurrency = CoreSettings.source.int(
+                    key = AppConfig.PREF_MUX_XUDP_CONCURRENCY,
+                    default = 16,
+                    min = -1,
+                    max = 1024,
+                    label = "Mux XUDP concurrency"
+                )
+                outbound.mux?.xudpProxyUDP443 = CoreSettings.source.string(AppConfig.PREF_MUX_XUDP_QUIC, "skip")
                 if (protocol.equals(EConfigType.VLESS.name, true) && outbound.settings?.flow?.isNotEmpty() == true) {
                     outbound.mux?.concurrency = -1
                 }
@@ -71,6 +110,25 @@ object CoreOutboundBuilder {
                 outbound.mux?.enabled = false
                 outbound.mux?.concurrency = -1
             }
+
+            // Keep-alive keeps long-lived media/MTProto connections alive through aggressive carrier NAT.
+            // tcpFastOpen stays off by default: Iranian middleboxes frequently drop SYNs that carry data.
+            val sockopt = outbound.ensureSockopt()
+            sockopt.tcpKeepAliveIdle = CoreSettings.source.int(
+                key = AppConfig.PREF_TCP_KEEPALIVE_IDLE,
+                default = DEFAULT_TCP_KEEPALIVE_IDLE,
+                min = 5,
+                max = 7200,
+                label = "TCP keep-alive idle"
+            )
+            sockopt.tcpKeepAliveInterval = CoreSettings.source.int(
+                key = AppConfig.PREF_TCP_KEEPALIVE_INTERVAL,
+                default = DEFAULT_TCP_KEEPALIVE_INTERVAL,
+                min = 1,
+                max = 75,
+                label = "TCP keep-alive interval"
+            )
+            sockopt.tcpFastOpen = CoreSettings.source.bool(AppConfig.PREF_TCP_FAST_OPEN, false)
 
         } catch (e: Exception) {
             LogUtil.e(AppConfig.TAG, "Failed to update outbound with global settings", e)
@@ -115,11 +173,12 @@ object CoreOutboundBuilder {
     // ── Per-protocol builders — implementations are identical to each *Fmt.toOutbound ──
 
     private fun toOutboundVmess(profileItem: ProfileItem): OutboundBean? {
+        val port = resolvePortOrSkip(profileItem) ?: return null
         val outboundBean = createInitOutbound(EConfigType.VMESS)
 
         outboundBean?.settings?.let { settings ->
             settings.address = getServerAddress(profileItem)
-            settings.port = profileItem.serverPort.orEmpty().toInt()
+            settings.port = port
             settings.id = profileItem.password.orEmpty()
             settings.security = profileItem.method
             settings.level = AppConfig.DEFAULT_LEVEL
@@ -136,15 +195,82 @@ object CoreOutboundBuilder {
         return outboundBean
     }
 
+    /**
+     * Resolves the value written to `settings.flow`.
+     *
+     * - `flow` is only meaningful for VLESS over TLS/REALITY with `network = tcp`; anything else must drop it,
+     *   otherwise the core rejects the outbound or silently ignores the setting.
+     * - XTLS-Vision drops UDP/443 unless the `-udp443` variant is used, which is what Instagram's HTTP/3 needs.
+     *   It is opt-in per profile ([ProfileItem.allowUdp443]) because the server must accept the variant too.
+     */
+    private fun resolveVlessFlow(profileItem: ProfileItem): String? {
+        val flow = profileItem.flow?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val network = profileItem.network?.trim()?.lowercase() ?: NetworkType.TCP.type
+        val security = profileItem.security?.trim()?.lowercase()
+
+        if (network != NetworkType.TCP.type) {
+            LogUtil.w(
+                AppConfig.TAG,
+                "VLESS '${profileItem.remarks}': flow '$flow' dropped (network=$network requires tcp)"
+            )
+            return null
+        }
+        if (security != AppConfig.TLS && security != AppConfig.REALITY) {
+            LogUtil.w(
+                AppConfig.TAG,
+                "VLESS '${profileItem.remarks}': flow '$flow' dropped (security=$security needs tls/reality)"
+            )
+            return null
+        }
+        if (flow == VISION_FLOW && profileItem.allowUdp443) {
+            // Emitted optimistically: `CoreServiceManager` retries once without it if the core refuses to start.
+            if (CoreConfigCapabilities.isVlessUdp443Supported() == false) {
+                LogUtil.w(
+                    AppConfig.TAG,
+                    "VLESS '${profileItem.remarks}': -udp443 disabled by the capability cache, using plain vision"
+                )
+                return flow
+            }
+            LogUtil.i(
+                AppConfig.TAG,
+                "VLESS '${profileItem.remarks}': using $VISION_FLOW_UDP443 (server must support it)"
+            )
+            return VISION_FLOW_UDP443
+        }
+        if (flow == VISION_FLOW) {
+            LogUtil.i(
+                AppConfig.TAG,
+                "VLESS '${profileItem.remarks}': plain vision (allowUdp443=false, UDP/443 will be dropped)"
+            )
+        }
+        return flow
+    }
+
+    /**
+     * VLESS `encryption` must be `none`; any other value is rejected by the core.
+     */
+    private fun resolveVlessEncryption(profileItem: ProfileItem): String {
+        val encryption = profileItem.method?.trim()?.takeIf { it.isNotEmpty() } ?: "none"
+        if (!encryption.equals("none", ignoreCase = true)) {
+            LogUtil.w(
+                AppConfig.TAG,
+                "VLESS '${profileItem.remarks}': encryption '$encryption' is invalid, using 'none'"
+            )
+            return "none"
+        }
+        return "none"
+    }
+
     private fun toOutboundVless(profileItem: ProfileItem): OutboundBean? {
+        val port = resolvePortOrSkip(profileItem) ?: return null
         val outboundBean = createInitOutbound(EConfigType.VLESS)
 
         outboundBean?.settings?.let { settings ->
             settings.address = getServerAddress(profileItem)
-            settings.port = profileItem.serverPort.orEmpty().toInt()
+            settings.port = port
             settings.id = profileItem.password.orEmpty()
-            settings.encryption = profileItem.method
-            settings.flow = profileItem.flow
+            settings.encryption = resolveVlessEncryption(profileItem)
+            settings.flow = resolveVlessFlow(profileItem)
             settings.level = AppConfig.DEFAULT_LEVEL
         }
 
@@ -160,11 +286,12 @@ object CoreOutboundBuilder {
     }
 
     private fun toOutboundShadowsocks(profileItem: ProfileItem): OutboundBean? {
+        val port = resolvePortOrSkip(profileItem) ?: return null
         val outboundBean = createInitOutbound(EConfigType.SHADOWSOCKS)
 
         outboundBean?.settings?.let { settings ->
             settings.address = getServerAddress(profileItem)
-            settings.port = profileItem.serverPort.orEmpty().toInt()
+            settings.port = port
             settings.password = profileItem.password
             settings.method = profileItem.method
             settings.level = AppConfig.DEFAULT_LEVEL
@@ -182,11 +309,12 @@ object CoreOutboundBuilder {
     }
 
     private fun toOutboundTrojan(profileItem: ProfileItem): OutboundBean? {
+        val port = resolvePortOrSkip(profileItem) ?: return null
         val outboundBean = createInitOutbound(EConfigType.TROJAN)
 
         outboundBean?.settings?.let { settings ->
             settings.address = getServerAddress(profileItem)
-            settings.port = profileItem.serverPort.orEmpty().toInt()
+            settings.port = port
             settings.password = profileItem.password
             settings.flow = profileItem.flow
             settings.level = AppConfig.DEFAULT_LEVEL
@@ -204,11 +332,12 @@ object CoreOutboundBuilder {
     }
 
     private fun toOutboundSocks(profileItem: ProfileItem): OutboundBean? {
+        val port = resolvePortOrSkip(profileItem) ?: return null
         val outboundBean = createInitOutbound(EConfigType.SOCKS)
 
         outboundBean?.settings?.let { settings ->
             settings.address = getServerAddress(profileItem)
-            settings.port = profileItem.serverPort.orEmpty().toInt()
+            settings.port = port
             settings.level = AppConfig.DEFAULT_LEVEL
             if (profileItem.username.isNotNullEmpty()) {
                 settings.user = profileItem.username.orEmpty()
@@ -220,11 +349,12 @@ object CoreOutboundBuilder {
     }
 
     private fun toOutboundHttp(profileItem: ProfileItem): OutboundBean? {
+        val port = resolvePortOrSkip(profileItem) ?: return null
         val outboundBean = createInitOutbound(EConfigType.HTTP)
 
         outboundBean?.settings?.let { settings ->
             settings.address = getServerAddress(profileItem)
-            settings.port = profileItem.serverPort.orEmpty().toInt()
+            settings.port = port
             settings.level = AppConfig.DEFAULT_LEVEL
             if (profileItem.username.isNotNullEmpty()) {
                 settings.user = profileItem.username.orEmpty()
@@ -236,6 +366,7 @@ object CoreOutboundBuilder {
     }
 
     private fun toOutboundWireguard(profileItem: ProfileItem): OutboundBean? {
+        val port = resolvePortOrSkip(profileItem) ?: return null
         val outboundBean = createInitOutbound(EConfigType.WIREGUARD)
 
         val rawAddresses = profileItem.localAddress
@@ -245,7 +376,7 @@ object CoreOutboundBuilder {
             ?.ifEmpty { null }
             ?: listOf(AppConfig.WIREGUARD_LOCAL_ADDRESS_V4)
 
-        val addresses = if (MmkvManager.decodeSettingsBool(AppConfig.PREF_IPV6_ENABLED) == true) {
+        val addresses = if (CoreSettings.source.bool(AppConfig.PREF_IPV6_ENABLED)) {
             rawAddresses
         } else {
             val ipv4Addresses = rawAddresses.filter { !it.contains(":") }
@@ -258,10 +389,13 @@ object CoreOutboundBuilder {
             wireguard.peers?.firstOrNull()?.let { peer ->
                 peer.publicKey = profileItem.publicKey.orEmpty()
                 peer.preSharedKey = profileItem.preSharedKey?.nullIfBlank()
-                peer.endpoint = Utils.getIpv6Address(profileItem.server) + ":${profileItem.serverPort}"
+                peer.endpoint = "${Utils.getIpv6Address(profileItem.server)}:$port"
             }
             wireguard.mtu = profileItem.mtu
-            wireguard.reserved = profileItem.reserved?.takeIf { it.isNotBlank() }?.split(",")?.filter { it.isNotBlank() }?.map { it.trim().toInt() }
+            wireguard.reserved = profileItem.reserved
+                ?.split(",")
+                ?.mapNotNull { it.trim().toIntOrNull()?.takeIf { value -> value in 0..255 } }
+                ?.takeIf { it.size == 3 }
         }
 
         if (!profileItem.finalMask.isNullOrBlank()) {
@@ -275,13 +409,14 @@ object CoreOutboundBuilder {
     }
 
     private fun toOutboundHysteria2(profileItem: ProfileItem): OutboundBean? {
+        val port = resolvePortOrSkip(profileItem) ?: return null
         val outboundBean = createInitOutbound(EConfigType.HYSTERIA2) ?: return null
         profileItem.network = NetworkType.HYSTERIA.type
         profileItem.alpn = "h3"
 
         outboundBean.settings?.let { server ->
             server.address = getServerAddress(profileItem)
-            server.port = profileItem.serverPort.orEmpty().toInt()
+            server.port = port
             server.version = 2
         }
 
@@ -322,6 +457,28 @@ object CoreOutboundBuilder {
      * @param profileItem The profile containing transport configuration
      * @return The Server Name Indication (SNI) value to use, or null if not applicable
      */
+    /**
+     * uTLS fingerprint used for TLS/REALITY.
+     *
+     * A missing `fp` makes the core use the plain Go TLS stack, which strict REALITY servers reject and which is
+     * easier to fingerprint; `chrome` is a safe default that is only applied when the profile has none.
+     */
+    private fun resolveFingerprint(profileItem: ProfileItem): String? {
+        val security = profileItem.security?.trim()?.lowercase()
+        if (security != AppConfig.TLS && security != AppConfig.REALITY) {
+            return profileItem.fingerPrint.nullIfBlank()
+        }
+        val fingerprint = profileItem.fingerPrint?.trim()?.takeIf { it.isNotEmpty() }
+        if (fingerprint == null) {
+            LogUtil.i(
+                AppConfig.TAG,
+                "${profileItem.configType} '${profileItem.remarks}': no fingerprint, using chrome"
+            )
+            return "chrome"
+        }
+        return fingerprint
+    }
+
     fun populateTransportSettings(streamSettings: OutboundBean.StreamSettingsBean, profileItem: ProfileItem): String? {
         val transport = profileItem.network.orEmpty()
         val headerType = profileItem.headerType
@@ -450,8 +607,20 @@ object CoreOutboundBuilder {
                 grpcSetting.multiMode = mode == "multi"
                 grpcSetting.serviceName = serviceName.orEmpty()
                 grpcSetting.authority = authority.orEmpty()
-                grpcSetting.idle_timeout = 60
-                grpcSetting.health_check_timeout = 20
+                grpcSetting.idle_timeout = CoreSettings.source.int(
+                    key = AppConfig.PREF_GRPC_IDLE_TIMEOUT,
+                    default = 60,
+                    min = 10,
+                    max = 3600,
+                    label = "gRPC idle timeout"
+                )
+                grpcSetting.health_check_timeout = CoreSettings.source.int(
+                    key = AppConfig.PREF_GRPC_HEALTH_TIMEOUT,
+                    default = 20,
+                    min = 5,
+                    max = 600,
+                    label = "gRPC health timeout"
+                )
                 sni = authority
                 streamSettings.grpcSettings = grpcSetting
             }
@@ -555,7 +724,7 @@ object CoreOutboundBuilder {
         val tlsSetting = OutboundBean.StreamSettingsBean.TlsSettingsBean(
             allowInsecure = allowInsecure,
             serverName = sni.nullIfBlank(),
-            fingerprint = profileItem.fingerPrint.nullIfBlank(),
+            fingerprint = resolveFingerprint(profileItem),
             alpn = profileItem.alpn?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }.takeIf { !it.isNullOrEmpty() },
             cipherSuites = profileItem.cipherSuites.nullIfBlank(),
             echConfigList = profileItem.echConfigList.nullIfBlank(),
@@ -589,7 +758,7 @@ object CoreOutboundBuilder {
      */
     private fun updateOutboundFragment(streamSettings: OutboundBean.StreamSettingsBean): Boolean {
         try {
-            if (MmkvManager.decodeSettingsBool(AppConfig.PREF_FRAGMENT_ENABLED, false) == false) {
+            if (CoreSettings.source.bool(AppConfig.PREF_FRAGMENT_ENABLED, false) == false) {
                 return true
             }
             if (streamSettings.security != AppConfig.TLS
@@ -602,22 +771,27 @@ object CoreOutboundBuilder {
             }
 
             var packets =
-                MmkvManager.decodeSettingsString(AppConfig.PREF_FRAGMENT_PACKETS) ?: "tlshello"
+                CoreSettings.source.string(AppConfig.PREF_FRAGMENT_PACKETS) ?: "tlshello"
             if (streamSettings.security == AppConfig.REALITY
                 && packets == "tlshello"
             ) {
                 packets = "1-3"
+                // REALITY needs byte-level splitting; the UI keeps showing "tlshello", so log the rewrite.
+                LogUtil.i(
+                    AppConfig.TAG,
+                    "REALITY requires packets=1-3, overriding tlshello (length/delay unchanged)"
+                )
             }
 
             val fragmentMask = OutboundBean.StreamSettingsBean.FinalMaskBean.MaskBean(
                 type = "fragment",
                 settings = OutboundBean.StreamSettingsBean.FinalMaskBean.MaskBean.MaskSettingsBean(
                     packets = packets,
-                    length = MmkvManager.decodeSettingsString(AppConfig.PREF_FRAGMENT_LENGTH)
+                    length = CoreSettings.source.string(AppConfig.PREF_FRAGMENT_LENGTH)
                         ?: "50-100",
-                    delay = MmkvManager.decodeSettingsString(AppConfig.PREF_FRAGMENT_INTERVAL)
+                    delay = CoreSettings.source.string(AppConfig.PREF_FRAGMENT_INTERVAL)
                         ?: "10-20",
-                    maxSplit = MmkvManager.decodeSettingsString(AppConfig.PREF_FRAGMENT_MAXSPLIT)
+                    maxSplit = CoreSettings.source.string(AppConfig.PREF_FRAGMENT_MAXSPLIT)
                         ?: "10"
                 )
             )
@@ -653,7 +827,11 @@ object CoreOutboundBuilder {
             }
 
             appendMask("tcp", fragmentMask)
-            appendMask("udp", noiseMask)
+            // UDP noise mutates UDP payloads and can corrupt the QUIC handshake; it is opt-in only.
+            // TCP fragment/finalmask stays untouched: it is what gets through filtering.
+            if (CoreSettings.source.bool(AppConfig.PREF_FRAGMENT_UDP_NOISE, false)) {
+                appendMask("udp", noiseMask)
+            }
             streamSettings.finalmask = finalMaskObj
         } catch (e: Exception) {
             LogUtil.e(AppConfig.TAG, "Failed to update outbound fragment", e)
@@ -668,11 +846,11 @@ object CoreOutboundBuilder {
         }
 
         val domain = HttpUtil.toIdnDomain(profileItem.server.orEmpty())
-        if (MmkvManager.decodeSettingsString(AppConfig.PREF_OUTBOUND_DOMAIN_RESOLVE_METHOD, "1") != "2") {
+        if (CoreSettings.source.string(AppConfig.PREF_OUTBOUND_DOMAIN_RESOLVE_METHOD, "1") != "2") {
             return domain
         }
         //Resolve and replace domain
-        val resolvedIps = HttpUtil.resolveHostToIP(domain, MmkvManager.decodeSettingsBool(AppConfig.PREF_PREFER_IPV6))
+        val resolvedIps = HttpUtil.resolveHostToIP(domain, CoreSettings.source.bool(AppConfig.PREF_PREFER_IPV6))
         if (resolvedIps.isNullOrEmpty()) {
             return domain
         }

@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Backup / device-transfer rules for Android 12+.
+
+    The MMKV stores keep secrets (profile passwords, private keys, subscription tokens, WebDAV credentials).
+    They are excluded from cloud backups and from device-to-device transfer: the encryption key lives in the
+    Android Keystore of the original device and cannot follow the data anyway.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude
+            domain="file"
+            path="mmkv" />
+        <exclude
+            domain="file"
+            path="assets" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude
+            domain="file"
+            path="mmkv" />
+        <exclude
+            domain="file"
+            path="assets" />
+    </device-transfer>
+</data-extraction-rules>

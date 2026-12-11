@@ -29,12 +29,21 @@ class NetworkMonitor(
     private val onHandover: () -> Unit,
 ) {
     private companion object {
-        const val HANDOVER_DEBOUNCE_MS = 1000L
+        /** Wi-Fi handovers are usually clean; cellular tower changes are not. */
+        const val HANDOVER_DEBOUNCE_WIFI_MS = 1_000L
+
+        /** Iranian mobile networks change towers constantly; a short debounce would reload on every change. */
+        const val HANDOVER_DEBOUNCE_CELLULAR_MS = 2_000L
+
+        const val RELOAD_BACKOFF_BASE_MS = 2_000L
+        const val RELOAD_BACKOFF_MAX_MS = 30_000L
     }
 
     private var upstream: Network? = null
+    private var upstreamIsCellular = false
     private var handoverJob: Job? = null
     private var registered = false
+    private var consecutiveReloads = 0
 
     /**
      * Unfortunately registerDefaultNetworkCallback is going to return our VPN interface:
@@ -58,13 +67,22 @@ class NetworkMonitor(
             val previous = upstream
             upstream = network
             onUnderlyingNetworksChanged(arrayOf(network))
+
+            // A reload is only justified when the upstream network really changed (Wi-Fi <-> cellular,
+            // new default network). Capability updates on the same network must not tear the core down.
             if (previous != null && previous != network) {
                 scheduleHandover(network)
             }
         }
 
         override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-            // it's a good idea to refresh capabilities
+            // Refresh the transport hint (used for the debounce choice) and the underlying networks, but
+            // never trigger a reload from here: on mobile networks this fires on every cell change.
+            val cellular = !networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                    !networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+            if (network == upstream) {
+                upstreamIsCellular = cellular
+            }
             onUnderlyingNetworksChanged(arrayOf(network))
         }
 
@@ -93,6 +111,8 @@ class NetworkMonitor(
         handoverJob?.cancel()
         handoverJob = null
         upstream = null
+        upstreamIsCellular = false
+        consecutiveReloads = 0
         if (!registered) return
         registered = false
         try {
@@ -103,11 +123,23 @@ class NetworkMonitor(
     }
 
     private fun scheduleHandover(network: Network) {
-        LogUtil.i(AppConfig.TAG, "NetworkMonitor: Upstream is now $network")
+        val debounceMs = if (upstreamIsCellular) HANDOVER_DEBOUNCE_CELLULAR_MS else HANDOVER_DEBOUNCE_WIFI_MS
+        // Exponential backoff keeps a flapping network from reloading the core in a tight loop.
+        val backoffMs = if (consecutiveReloads == 0 || consecutiveReloads > 5) {
+            0L
+        } else {
+            (RELOAD_BACKOFF_BASE_MS shl (consecutiveReloads - 1)).coerceAtMost(RELOAD_BACKOFF_MAX_MS)
+        }
+        LogUtil.i(
+            AppConfig.TAG,
+            "NetworkMonitor: Upstream is now $network (cellular=$upstreamIsCellular, " +
+                    "debounce=${debounceMs}ms, backoff=${backoffMs}ms)"
+        )
         handoverJob?.cancel()
         handoverJob = CoroutineScope(Dispatchers.IO).launch {
             try {
-                delay(HANDOVER_DEBOUNCE_MS)
+                delay(debounceMs + backoffMs)
+                consecutiveReloads++
                 onHandover()
             } catch (e: CancellationException) {
                 throw e
