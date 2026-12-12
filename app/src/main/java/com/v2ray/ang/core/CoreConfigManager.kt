@@ -1625,8 +1625,7 @@ object CoreConfigManager {
     /**
      * True for RFC1918 / loopback / link-local / multicast destinations.
      */
-    private fun isPrivateAddress(address: String): Boolean =
-        AppConfig.PRIVATE_IP_LIST.any { Utils.isIpInCidr(address, it) }
+    private fun isPrivateAddress(address: String): Boolean = Utils.isPrivateAddress(address)
 
     /**
      * Convert one rule item and append it to routing rules.

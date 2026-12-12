@@ -1,5 +1,7 @@
 package com.v2ray.ang.core
 
+import com.v2ray.ang.util.Utils
+
 /**
  * Pure DNS-bootstrap decisions (HI-05 / HI-04).
  *
@@ -43,37 +45,17 @@ internal object DnsBootstrapPolicy {
         return host.lowercase()
     }
 
-    /** True for addresses that must never be dialled from a public DNS/host pin. */
+    /**
+     * True for addresses that must never be dialled from a public DNS/host pin.
+     *
+     * Delegates to the dual-stack [Utils.isPrivateAddress] so a poisoned AAAA answer (ULA/link-local/loopback)
+     * is rejected exactly like a poisoned A answer (ME-03); malformed values count as bogons.
+     */
     fun isBogon(ip: String?): Boolean {
         val value = ip?.trim()?.removePrefix("[")?.removeSuffix("]") ?: return true
         if (value.isEmpty()) return true
-
-        if (value.contains(':')) return isBogonV6(value)
-
-        val parts = value.split('.')
-        if (parts.size != 4) return true
-        val octets = parts.map { it.toIntOrNull() ?: return true }
-        if (octets.any { it !in 0..255 }) return true
-
-        return when {
-            octets[0] == 0 -> true
-            octets[0] == 10 -> true
-            octets[0] == 127 -> true
-            octets[0] == 169 && octets[1] == 254 -> true
-            octets[0] == 172 && octets[1] in 16..31 -> true
-            octets[0] == 192 && octets[1] == 168 -> true
-            octets[0] >= 224 -> true
-            else -> false
-        }
-    }
-
-    private fun isBogonV6(value: String): Boolean {
-        val lower = value.lowercase()
-        return lower == "::" || lower == "::1" ||
-                lower.startsWith("fe80") || lower.startsWith("fec0") ||
-                lower.startsWith("fc") || lower.startsWith("fd") ||
-                lower.startsWith("ff") ||
-                lower.startsWith("::ffff:0.") // v4-mapped, let the v4 path handle the intent
+        if (!Utils.isIpAddress(value)) return true
+        return Utils.isPrivateAddress(value)
     }
 
     /** Filters a resolver answer down to addresses that are safe to pin. */

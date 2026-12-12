@@ -142,30 +142,26 @@ object Utils {
             var addr = value.trim()
             if (addr.isEmpty()) return false
 
-            //CIDR
+            // CIDR: the prefix is validated per family below, so "10.0.0.0/99" is rejected (ME-04).
+            var prefix: Int? = null
             if (addr.contains("/")) {
-                val arr = addr.split("/")
-                if (arr.size == 2 && arr[1].toIntOrNull() != null && arr[1].toInt() > -1) {
-                    addr = arr[0]
-                }
+                val parts = addr.split("/")
+                if (parts.size != 2) return false
+                prefix = parts[1].toIntOrNull() ?: return false
+                if (prefix < 0) return false
+                addr = parts[0]
             }
 
-            // Handle IPv4-mapped IPv6 addresses
-            if (addr.startsWith("::ffff:") && '.' in addr) {
-                addr = addr.drop(7)
-            } else if (addr.startsWith("[::ffff:") && '.' in addr) {
-                addr = addr.drop(8).replace("]", "")
-            }
+            addr = stripHostDecorations(addr)
+            if (addr.isEmpty()) return false
 
-            val octets = addr.split('.')
-            if (octets.size == 4) {
-                if (octets[3].contains(":")) {
-                    addr = addr.substring(0, addr.indexOf(":"))
-                }
-                return isIpv4Address(addr)
-            }
+            val isV4 = isIpv4Address(addr)
+            val isV6 = if (isV4) false else isIpv6Address(addr)
+            if (!isV4 && !isV6) return false
 
-            return isIpv6Address(addr)
+            val maxPrefix = if (isV6) 128 else 32
+            if (prefix != null && prefix !in 0..maxPrefix) return false
+            return true
         } catch (e: Exception) {
             LogUtil.e(AppConfig.TAG, "Failed to validate IP address", e)
             return false
@@ -204,21 +200,34 @@ object Utils {
      * @return True if the string is a valid IPv4 address, false otherwise.
      */
     private fun isIpv4Address(value: String): Boolean {
-        return IPV4_REGEX.matches(value)
+        val parts = value.split('.')
+        if (parts.size != 4) return false
+        return parts.all { part ->
+            part.isNotEmpty() &&
+                    part.length <= 3 &&
+                    part.all { it in '0'..'9' } &&
+                    (part.toIntOrNull() ?: return false) in 0..255
+        }
     }
 
     /**
      * Check if a string is a valid IPv6 address.
      *
+     * The textual form is what matters ("::ffff:192.168.173.22" is a valid IPv6 literal even though the
+     * platform parses it as IPv4), so the address family is decided by the presence of ':' plus a real parse.
+     *
      * @param value The string to check.
      * @return True if the string is a valid IPv6 address, false otherwise.
      */
     private fun isIpv6Address(value: String): Boolean {
-        var addr = value
-        if (addr.startsWith("[") && addr.endsWith("]")) {
-            addr = addr.drop(1).dropLast(1)
+        val addr = stripHostDecorations(value)
+        if (!addr.contains(':')) return false
+        return try {
+            InetAddress.getByName(addr)
+            true
+        } catch (e: Exception) {
+            false
         }
-        return IPV6_REGEX.matches(addr)
     }
 
     /**
@@ -510,27 +519,91 @@ object Utils {
      * @return True if the IP is within the CIDR range, false otherwise
      */
     fun isIpInCidr(ip: String, cidr: String): Boolean {
-        try {
-            if (!isIpAddress(ip)) return false
+        return try {
+            val parts = cidr.split("/")
+            if (parts.size != 2) return false
+            val prefixLength = parts[1].toIntOrNull() ?: return false
 
-            // Parse CIDR (e.g., "192.168.1.0/24")
-            val (cidrIp, prefixLen) = cidr.split("/")
-            val prefixLength = prefixLen.toInt()
+            val ipAddress = InetAddress.getByName(stripHostDecorations(ip))
+            val networkAddress = InetAddress.getByName(stripHostDecorations(parts[0]))
 
-            // Convert IP and CIDR's IP portion to Long
-            val ipLong = inetAddressToLong(InetAddress.getByName(ip))
-            val cidrIpLong = inetAddressToLong(InetAddress.getByName(cidrIp))
+            val ipBytes = ipAddress.address
+            val networkBytes = networkAddress.address
+            // Families must match: a v4 address can never be inside a v6 prefix (or vice versa).
+            if (ipBytes.size != networkBytes.size) return false
+            if (prefixLength !in 0..(ipBytes.size * 8)) return false
 
-            // Calculate subnet mask (e.g., /24 → 0xFFFFFF00)
-            val mask = if (prefixLength == 0) 0L else (-1L shl (32 - prefixLength))
-
-            // Check if they're in the same subnet
-            return (ipLong and mask) == (cidrIpLong and mask)
+            var bits = prefixLength
+            for (index in ipBytes.indices) {
+                if (bits <= 0) break
+                val mask = if (bits >= 8) 0xFF else (0xFF shl (8 - bits)) and 0xFF
+                if ((ipBytes[index].toInt() and mask) != (networkBytes[index].toInt() and mask)) return false
+                bits -= 8
+            }
+            true
         } catch (e: Exception) {
             LogUtil.e(AppConfig.TAG, "Failed to check if IP is in CIDR", e)
-            return false
+            false
         }
     }
+
+    /** IPv6 counterparts of [AppConfig.PRIVATE_IP_LIST] (ULA, link-local, loopback, unspecified). */
+    private val PRIVATE_IPV6_CIDRS = listOf(
+        "::/128",
+        "::1/128",
+        "fe80::/10",
+        "fc00::/7",
+    )
+
+    /**
+     * True for loopback, RFC1918/ULA, link-local and multicast addresses of **both** families.
+     *
+     * A dual-stack check matters in Iran: a poisoned AAAA answer (ULA or link-local) would otherwise pass as a
+     * "public" address and be pinned for a public domain.
+     */
+    fun isPrivateAddress(ip: String): Boolean {
+        if (!isIpAddress(ip)) return true
+        val bare = stripHostDecorations(ip)
+        if (AppConfig.PRIVATE_IP_LIST.any { isIpInCidr(bare, it) }) return true
+        if (!bare.contains(':')) return false
+        return PRIVATE_IPV6_CIDRS.any { isIpInCidr(bare, it) } ||
+                isIpInCidr(bare, "ff00::/8")
+    }
+
+    /**
+     * Removes a `[v6]` wrapper and a trailing `:port` so a host field can be validated.
+     */
+    internal fun stripHostDecorations(value: String): String {
+        var addr = value.trim()
+        if (addr.startsWith("[")) {
+            val end = addr.indexOf(']')
+            if (end > 0) {
+                val bracketed = addr.substring(1, end)
+                val rest = addr.substring(end + 1)
+                if (rest.isEmpty() || rest.startsWith(":")) addr = bracketed
+            }
+        }
+        if (addr.count { it == ':' } == 1 && addr.substringAfterLast(':').toIntOrNull() != null) {
+            addr = addr.substringBeforeLast(':')
+        }
+        return addr
+    }
+
+    /**
+     * A value usable as a `server`/`host` field: a hostname or an address, never a CIDR block.
+     *
+     * The hostname check is deliberately pure (regex, not `android.util.Patterns`) so the rule is identical in
+     * the app and in JVM tests.
+     */
+    fun isHostFieldValid(value: String): Boolean {
+        if (value.isBlank() || value.contains("/")) return false
+        if (isIpAddress(value)) return true
+        val bare = stripHostDecorations(value)
+        return HOSTNAME_REGEX.matches(bare) && (bare.contains('.') || bare.equals("localhost", ignoreCase = true))
+    }
+
+    /** RFC 1123 label syntax (no spaces, no empty labels). */
+    private val HOSTNAME_REGEX = Regex("^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
 
     /**
      * Format a timestamp (milliseconds since epoch) into a date string.

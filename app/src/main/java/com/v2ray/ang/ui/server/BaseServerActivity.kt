@@ -38,6 +38,7 @@ import com.v2ray.ang.enums.NetworkType
 import com.v2ray.ang.extension.toast
 import com.v2ray.ang.extension.toastSuccess
 import com.v2ray.ang.handler.AngConfigManager
+import com.v2ray.ang.util.Utils
 import com.v2ray.ang.handler.CertificateFingerprintManager
 import com.v2ray.ang.handler.MmkvManager
 import com.v2ray.ang.ui.base.BaseComponentActivity
@@ -376,6 +377,11 @@ abstract class BaseServerActivity : BaseComponentActivity() {
             return false
         }
         if (state.address.isBlank()) {
+            toast(R.string.server_lab_address)
+            return false
+        }
+        // ME-04: a `server`/`host` field is a hostname or an address, never a CIDR block ("1.2.3.4/24").
+        if (!Utils.isHostFieldValid(state.address)) {
             toast(R.string.server_lab_address)
             return false
         }
