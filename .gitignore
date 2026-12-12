@@ -4,3 +4,8 @@
 /app/build/intermediates/javac/fdroidDebug/compileFdroidDebugJavaWithJavac/classes/
 /app/build/intermediates/javac/fdroidDebugAndroidTest/compileFdroidDebugAndroidTestJavaWithJavac/classes/
 /build/
+# Build artifacts
+app/playstore/release/
+app/fdroid/release/
+*.apk
+*.aab
