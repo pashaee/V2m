@@ -1352,13 +1352,14 @@ object CoreConfigManager {
 
         val userHosts = MmkvManager.decodeSettingsString(AppConfig.PREF_DNS_HOSTS)
         if (userHosts.isNotNullEmpty()) {
-            val userHostsMap = userHosts?.split(",").orEmpty()
-                .filter { it.isNotBlank() && it.contains(":") }
-                .associate {
-                    val parts = it.split(":", limit = 2)
-                    parts[0].trim() to parts[1].trim()
-                }
-            hosts.putAll(userHostsMap)
+            val parsed = DnsHostsPolicy.parse(userHosts)
+            if (parsed.invalid.isNotEmpty()) {
+                LogUtil.w(
+                    AppConfig.TAG,
+                    "Ignoring malformed DNS host entries: ${parsed.invalid.joinToString(", ")}"
+                )
+            }
+            hosts.putAll(parsed.entries)
         }
 
         return hosts

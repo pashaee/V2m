@@ -11,6 +11,7 @@ import com.v2ray.ang.AppConfig.GEOIP_PRIVATE
 import com.v2ray.ang.AppConfig.GEOSITE_PRIVATE
 import com.v2ray.ang.AppConfig.TAG_DIRECT
 import com.v2ray.ang.AppConfig.VPN
+import com.v2ray.ang.core.SettingsValidation
 import com.v2ray.ang.dto.V2rayConfig
 import com.v2ray.ang.dto.entities.ProfileItem
 import com.v2ray.ang.dto.entities.RulesetItem
@@ -534,7 +535,15 @@ object SettingsManager {
      * Get the VPN MTU from settings, defaulting to AppConfig.VPN_MTU.
      */
     fun getVpnMtu(): Int {
-        return Utils.parseInt(MmkvManager.decodeSettingsString(AppConfig.PREF_VPN_MTU), AppConfig.VPN_MTU)
+        val raw = MmkvManager.decodeSettingsString(AppConfig.PREF_VPN_MTU)
+        val mtu = SettingsValidation.parseMtu(raw, AppConfig.VPN_MTU)
+        if (raw?.trim()?.toIntOrNull() != mtu) {
+            LogUtil.w(
+                AppConfig.TAG,
+                "VPN MTU '$raw' is outside ${SettingsValidation.MIN_MTU}..${SettingsValidation.MAX_MTU}; using $mtu"
+            )
+        }
+        return mtu
     }
 
     /**

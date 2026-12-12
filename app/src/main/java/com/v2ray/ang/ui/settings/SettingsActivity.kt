@@ -28,6 +28,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.v2ray.ang.AppConfig
 import com.v2ray.ang.AppConfig.VPN
 import com.v2ray.ang.R
+import com.v2ray.ang.core.DnsResolverValidation
+import com.v2ray.ang.core.SettingsValidation
 import com.v2ray.ang.handler.AppLocaleManager
 import com.v2ray.ang.handler.MmkvManager
 import com.v2ray.ang.handler.MmkvManager.rememberMmkvBool
@@ -44,6 +46,7 @@ import com.v2ray.ang.ui.compose.SettingsMenuItem
 import com.v2ray.ang.ui.compose.SettingsSwitchItem
 import com.v2ray.ang.ui.compose.ThemeManager
 import com.v2ray.ang.ui.compose.verticalScrollbar
+import com.v2ray.ang.util.HttpUtil
 import com.v2ray.ang.util.Utils
 
 class SettingsActivity : BaseComponentActivity() {
@@ -350,6 +353,17 @@ fun SettingsScreen(
                     value = vpnMtu,
                     enabled = isVpn,
                     keyboardNumber = true,
+                    // ME-08: the MTU reaches the TUN/hev config verbatim, so reject out-of-range values here.
+                    validator = { text ->
+                        text.toIntOrNull()?.let {
+                            it in SettingsValidation.MIN_MTU..SettingsValidation.MAX_MTU
+                        } == true
+                    },
+                    validationError = stringResource(
+                        R.string.settings_invalid_mtu,
+                        SettingsValidation.MIN_MTU,
+                        SettingsValidation.MAX_MTU
+                    ),
                     onValueChanged = { vpnMtu = it }
                 )
                 SettingsSwitchItem(
@@ -457,6 +471,17 @@ fun SettingsScreen(
                 SettingsEditItem(
                     title = stringResource(R.string.title_pref_remote_dns),
                     value = remoteDns,
+                    // ME-18: a resolver whose hostname cannot be pinned silently loses the DNS hijack (HI-05),
+                    // so it is rejected here instead of being persisted.
+                    validator = { text ->
+                        DnsResolverValidation.isValid(text) { host ->
+                            HttpUtil.resolveHostToIP(
+                                host,
+                                MmkvManager.decodeSettingsBool(AppConfig.PREF_PREFER_IPV6) == true
+                            )
+                        }
+                    },
+                    validationError = stringResource(R.string.settings_invalid_remote_dns),
                     onValueChanged = { remoteDns = it }
                 )
                 SettingsListItem(

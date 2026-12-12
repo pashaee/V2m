@@ -559,4 +559,6 @@
     <string name="backup_restore_unreadable">%1$d مورد قابل بازیابی نبود</string>
     <string name="backup_restore_legacy_readable">%1$d پروفایل پس از بازیابی قدیمی خوانا بود</string>
     <string name="subscription_last_error">آخرین به‌روزرسانی ناموفق بود: %1$s</string>
+    <string name="settings_invalid_mtu">MTU باید بین %1$d و %2$d باشد</string>
+    <string name="settings_invalid_remote_dns">این resolver در حال حاضر قابل resolve نیست. از یک IP مستقیم (مثل https://1.1.1.1/dns-query) استفاده کنید یا نام میزبان را اصلاح کنید.</string>
 </resources>
