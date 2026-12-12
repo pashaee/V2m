@@ -9,3 +9,6 @@ app/playstore/release/
 app/fdroid/release/
 *.apk
 *.aab
+
+# Machine-specific SDK path (must never be committed)
+local.properties
