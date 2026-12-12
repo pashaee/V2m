@@ -29,6 +29,8 @@ object CoreConfigManager {
     @Volatile
     private var initConfigCacheWithTun: String? = null
 
+    private const val DNS_PIN_PREFIX = "dns_pin_"
+
     private val IPV4_REGEX = Regex("""^(\d{1,3}\.){3}\d{1,3}$""")
 
     private const val CUSTOM_EDGE_USER_AGENT =
@@ -702,8 +704,10 @@ object CoreConfigManager {
 
         configureRouting(configContext, v2rayConfig, policyGroupBalancerTags)
         configureFakeDns(v2rayConfig)
-        configureDns(configContext, v2rayConfig, policyGroupBalancerTags)
-        configureLocalDns(configContext, v2rayConfig)
+        // HI-05: decide the resolver bootstrap once and use it for both the DNS block and the hijack gate.
+        val dnsPlan = buildDnsBootstrapPlan()
+        configureDns(configContext, v2rayConfig, policyGroupBalancerTags, dnsPlan)
+        configureLocalDns(configContext, v2rayConfig, allowHijack = dnsPlan.unresolvedHosts.isEmpty())
         configureRootModeDns(v2rayConfig)
 
         if (primaryResolvedOutbound.resolvedType == CoreResolvedType.POLICYGROUP) {
@@ -1007,17 +1011,20 @@ object CoreConfigManager {
             inbound1.settings = V2rayConfig.InboundBean.InSettingsBean()
         }
 
-        if (MmkvManager.decodeSettingsBool(AppConfig.PREF_PROXY_SHARING) != true) {
-            inbound1.listen = AppConfig.LOOPBACK
-        }
+        val socksPlan = InboundPolicy.socks(
+            proxySharing = MmkvManager.decodeSettingsBool(AppConfig.PREF_PROXY_SHARING) == true,
+            username = socksUsername,
+            password = socksPassword,
+        )
+        inbound1.listen = socksPlan.listen
         inbound1.port = socksPort
         inbound1.settings?.udp = MmkvManager.decodeSettingsBool(AppConfig.PREF_SOCKS_ENABLE_UDP, true)
-        if (socksUsername != null && socksPassword != null) {
+        if (socksPlan.auth == "password") {
             inbound1.settings?.auth = "password"
             inbound1.settings?.accounts = listOf(
                 V2rayConfig.InboundBean.InSettingsBean.SocksAccountBean(
-                    user = socksUsername,
-                    pass = socksPassword
+                    user = socksUsername.orEmpty(),
+                    pass = socksPassword.orEmpty()
                 )
             )
         } else {
@@ -1048,6 +1055,9 @@ object CoreConfigManager {
             inbound2.tag = EConfigType.HTTP.name.lowercase()
             inbound2.port = httpPort
             inbound2.protocol = EConfigType.HTTP.name.lowercase()
+            // Never inherit the SOCKS `0.0.0.0` (or its credentials): the HTTP listener serves the platform
+            // proxy only and must stay on loopback (HI-08).
+            inbound2.listen = InboundPolicy.httpListen()
             inbound2.settings?.auth = null
             inbound2.settings?.udp = null
             v2rayConfig.inbounds.add(inbound2)
@@ -1091,8 +1101,19 @@ object CoreConfigManager {
     /**
      * Configure local DNS inbounds, outbounds, and routing rules.
      */
-    private fun configureLocalDns(configContext: CoreConfigContext, v2rayConfig: V2rayConfig) {
+    private fun configureLocalDns(
+        configContext: CoreConfigContext,
+        v2rayConfig: V2rayConfig,
+        allowHijack: Boolean,
+    ) {
         if (MmkvManager.decodeSettingsBool(AppConfig.PREF_LOCAL_DNS_ENABLED) != true) {
+            return
+        }
+
+        // HI-05: with an unpinned resolver host the hijack would loop (resolver -> DNS module -> resolver);
+        // port 53 then stays on the proxy path added by configureDns.
+        if (!allowHijack) {
+            LogUtil.w(AppConfig.TAG, "Local DNS hijack disabled: the resolver hostname is not pinned")
             return
         }
 
@@ -1205,9 +1226,9 @@ object CoreConfigManager {
         configContext: CoreConfigContext,
         v2rayConfig: V2rayConfig,
         policyGroupBalancerTags: Map<String, String>,
+        dnsPlan: DnsBootstrapPolicy.Plan,
     ) {
-        val servers = ArrayList<Any>()
-        val remoteDns = SettingsManager.getRemoteDnsServers()
+        val remoteDns = dnsPlan.servers
         if (remoteDns.isNotEmpty() && remoteDns.all { Utils.isPureIpAddress(it) && isPrivateAddress(it) }) {
             LogUtil.w(
                 AppConfig.TAG,
@@ -1215,13 +1236,21 @@ object CoreConfigManager {
                         "leak to the local network. Use a public resolver (e.g. https://1.1.1.1/dns-query)."
             )
         }
-        if (remoteDns.isNotEmpty()) {
-            remoteDns.forEach { servers.add(it) }
-        } else {
-            servers.add("https://1.1.1.1/dns-query")
-        }
+        val servers = ArrayList<Any>(remoteDns)
 
         val hosts = buildDnsHostsFromRoutingRules(configContext)
+        // HI-05: pin the resolver hostnames the app-side lookup validated, *before* the dns-out hijack turns on.
+        // An unpinned hostname would be resolved by the very module that is starting (a loop).
+        dnsPlan.pins.forEach { (host, ips) ->
+            hosts[host] = if (ips.size == 1) ips[0] else ips
+        }
+        if (dnsPlan.unresolvedHosts.isNotEmpty()) {
+            LogUtil.w(
+                AppConfig.TAG,
+                "DNS resolver host(s) ${dnsPlan.unresolvedHosts} could not be validated; " +
+                        "the local DNS hijack stays off and port 53 is sent through the proxy instead"
+            )
+        }
 
         v2rayConfig.dns = V2rayConfig.DnsBean(
             servers = servers,
@@ -1340,6 +1369,60 @@ object CoreConfigManager {
     //region outbound related functions
 
     /**
+     * Resolves the configured resolver hostnames once so the DNS block can pin them (HI-05).
+     */
+    private fun buildDnsBootstrapPlan(): DnsBootstrapPolicy.Plan {
+        val resolvers = SettingsManager.getRemoteDnsServers()
+            .ifEmpty { listOf("https://1.1.1.1/dns-query") }
+        val preferIpv6 = MmkvManager.decodeSettingsBool(AppConfig.PREF_PREFER_IPV6) == true
+        return DnsBootstrapPolicy.plan(resolvers) { host ->
+            HttpUtil.resolveHostToIP(host, preferIpv6)
+        }
+    }
+
+    /**
+     * HI-04: the only addresses that may be pinned for [domain].
+     *
+     * A poisoned answer is dropped; the last validated set is reused while fresh (24 h), and when nothing
+     * usable exists the domain is left unpinned so the core resolves it through the configured DNS.
+     */
+    private fun validatedPins(domain: String, preferIpv6: Boolean): List<String>? {
+        val raw = HttpUtil.resolveHostToIP(domain, preferIpv6)
+        val validated = if (isLocalDomain(domain)) {
+            raw.orEmpty()
+        } else {
+            DnsBootstrapPolicy.validPins(raw)
+        }
+
+        if (validated.isNotEmpty()) {
+            runCatching {
+                MmkvManager.encodeSettings(
+                    DNS_PIN_PREFIX + domain,
+                    DnsPinCache.encode(validated, System.currentTimeMillis()),
+                )
+            }
+            return validated
+        }
+
+        val cached = DnsPinCache.decode(
+            MmkvManager.decodeSettingsString(DNS_PIN_PREFIX + domain),
+            System.currentTimeMillis(),
+        )
+        if (cached != null) {
+            LogUtil.w(
+                AppConfig.TAG,
+                "Using the last validated address for '$domain' (the fresh answer was unusable)"
+            )
+        }
+        return cached
+    }
+
+    private fun isLocalDomain(domain: String): Boolean {
+        val value = domain.lowercase()
+        return value == "localhost" || value.endsWith(".local") || value.endsWith(".lan")
+    }
+
+    /**
      * Resolve outbound domains to IPs and write resolved hosts to DNS map.
      */
     private fun resolveOutboundDomainsToHosts(v2rayConfig: V2rayConfig) {
@@ -1367,8 +1450,10 @@ object CoreConfigManager {
                 continue
             }
 
-            val resolvedIps = HttpUtil.resolveHostToIP(domain, preferIpv6)
+            // HI-04: only a validated (non-bogon) answer may be pinned; a poisoned one must not be.
+            val resolvedIps = validatedPins(domain, preferIpv6)
             if (resolvedIps.isNullOrEmpty()) {
+                LogUtil.d(AppConfig.TAG, "No validated address for '$domain'; leaving the domain as-is")
                 continue
             }
 
@@ -1404,7 +1489,7 @@ object CoreConfigManager {
             if (address.isNullOrEmpty() || isIpAddress(address) || hosts.containsKey(address)) {
                 return@forEach
             }
-            val resolved = HttpUtil.resolveHostToIP(address, preferIpv6) ?: return@forEach
+            val resolved = validatedPins(address, preferIpv6) ?: return@forEach
             if (resolved.isEmpty()) return@forEach
             hosts[address] = if (resolved.size == 1) resolved[0] else resolved
             outbound.ensureSockopt().domainStrategy = "UseIP"
