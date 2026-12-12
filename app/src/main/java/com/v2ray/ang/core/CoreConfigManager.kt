@@ -29,7 +29,6 @@ object CoreConfigManager {
     @Volatile
     private var initConfigCacheWithTun: String? = null
 
-    private val CUSTOM_VLESS_NETWORKS = setOf("ws", "xhttp", "httpupgrade")
     private val IPV4_REGEX = Regex("""^(\d{1,3}\.){3}\d{1,3}$""")
 
     private const val CUSTOM_EDGE_USER_AGENT =
@@ -140,13 +139,15 @@ object CoreConfigManager {
      * Check whether a profile matches the custom VLESS + TLS (ws, xhttp, httpupgrade) flow.
      */
     private fun isCustomVlessTlsProfile(serverConfig: ProfileItem?): Boolean {
-        // One-release escape hatch: when disabled, VLESS+TLS+ws/xhttp goes through the unified builder.
-        if (!MmkvManager.decodeSettingsBool(AppConfig.PREF_LEGACY_CUSTOM_VLESS, true)) return false
+        // One-release escape hatch: the unified builder handles this shape correctly and respects the
+        // capability cache plus the user's routing/DNS settings, so the hand-written path is opt-in now.
         if (serverConfig == null) return false
-        val network = serverConfig.network?.trim()?.lowercase() ?: return false
-        return serverConfig.configType == EConfigType.VLESS &&
-                serverConfig.security.equals(AppConfig.TLS, ignoreCase = true) &&
-                network in CUSTOM_VLESS_NETWORKS
+        return LegacyVlessPolicy.shouldUseLegacy(
+            configType = serverConfig.configType,
+            security = serverConfig.security,
+            network = serverConfig.network,
+            legacyEnabled = MmkvManager.decodeSettingsBool(AppConfig.PREF_LEGACY_CUSTOM_VLESS, false),
+        )
     }
 
     /**
@@ -218,7 +219,11 @@ object CoreConfigManager {
                 add("servers", JsonArray().apply {
                     add("https://1.1.1.1/dns-query")
                 })
-                addProperty("queryStrategy", if (preferIpv6) "UseIP" else "UseIPv4")
+                // Same capability gate as the unified path: a core that rejected the enum once must not
+                // be handed the field again (the opt-in legacy builder used to bypass it entirely).
+                if (CoreConfigCapabilities.isDnsQueryStrategySupported() != false) {
+                    addProperty("queryStrategy", if (preferIpv6) "UseIP" else "UseIPv4")
+                }
                 addProperty("tag", "dns-module")
             })
 
