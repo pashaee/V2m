@@ -87,10 +87,11 @@ class CfProfileCompatTest {
     }
 
     @Test
-    fun realityIsDowngradedToTlsOnCfTransports() {
+    fun aRealityProfileOnAWebSocketIsNotTreatedAsCloudflare() {
+        // C0.6: REALITY means a self-hosted node. It is left exactly as written (see RegressionRealityVisionTest).
         val outbound = CoreOutboundBuilder.convert(cf("ws", security = "reality"))!!
-        assertEquals("tls", outbound.streamSettings?.security)
-        assertNull("REALITY cannot terminate at the CDN", outbound.streamSettings?.realitySettings)
+        assertEquals("reality", outbound.streamSettings?.security)
+        assertNull(outbound.streamSettings?.tlsSettings)
     }
 
     @Test

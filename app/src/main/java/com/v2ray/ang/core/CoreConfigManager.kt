@@ -66,7 +66,7 @@ object CoreConfigManager {
                     return ConfigResult(
                         status = true,
                         guid = guid,
-                        content = customJson
+                        content = FinalMaskSanitizer.sanitizeConfigJson(customJson)
                     )
                 }
             }
@@ -109,7 +109,7 @@ object CoreConfigManager {
                     return ConfigResult(
                         status = true,
                         guid = guid,
-                        content = customJson
+                        content = FinalMaskSanitizer.sanitizeConfigJson(customJson)
                     )
                 }
             }
@@ -623,7 +623,7 @@ object CoreConfigManager {
         val aetherConversion = AetherMasqueJson.convert(json, SettingsManager.getAetherListenPort())
 
         if (!needTun()) {
-            return JsonUtil.toJsonPretty(json)?.let { ConfigResult(true, configContext.guid, it) } ?: result
+            return JsonUtil.toJsonPretty(json)?.let { ConfigResult(true, configContext.guid, FinalMaskSanitizer.sanitizeConfigJson(it)) } ?: result
         }
 
         // Check whether package names need to be replaced with UIDs
@@ -955,7 +955,7 @@ object CoreConfigManager {
         return ConfigResult(
             status = true,
             guid = configContext.guid,
-            content = JsonUtil.toJsonPretty(v2rayConfig) ?: ""
+            content = FinalMaskSanitizer.sanitizeConfigJson(JsonUtil.toJsonPretty(v2rayConfig))
         )
     }
 

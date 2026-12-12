@@ -757,13 +757,16 @@ object CoreOutboundBuilder {
             tcpFastOpen = CoreSettings.source.bool(AppConfig.PREF_TCP_FAST_OPEN, false),
         )
         val allowInsecure = invariants.allowInsecure
-        if (invariants.cloudflare && (allowInsecure != (profileItem.insecure == true && profileItem.pinnedCA256.isNullOrEmpty())
-                    || invariants.security != streamSecurity.nullIfBlank())
-        ) {
-            LogUtil.i(
-                AppConfig.TAG,
-                "${profileItem.configType} '${profileItem.remarks}': CF invariants applied (${invariants.appliedRules.joinToString(", ")})"
-            )
+        if (invariants.cloudflare) {
+            val changed = allowInsecure != (profileItem.insecure == true && profileItem.pinnedCA256.isNullOrEmpty()) ||
+                    (invariants.flow == null && !profileItem.flow.isNullOrBlank())
+            if (changed) {
+                LogUtil.i(
+                    AppConfig.TAG,
+                    "${profileItem.configType} '${profileItem.remarks}': CF invariants applied " +
+                            "(${invariants.appliedRules.joinToString(", ")})"
+                )
+            }
         }
         val sni = if (profileItem.sni.isNullOrEmpty()) {
             when {
@@ -775,7 +778,8 @@ object CoreOutboundBuilder {
             profileItem.sni
         }
 
-        streamSettings.security = (invariants.security ?: streamSecurity).nullIfBlank()
+        // C0.6: the security scheme always comes from the profile, never from the policy.
+        streamSettings.security = streamSecurity.nullIfBlank()
         if (streamSettings.security == null) return
         val tlsSetting = OutboundBean.StreamSettingsBean.TlsSettingsBean(
             allowInsecure = allowInsecure,

@@ -89,4 +89,42 @@ internal object FinalMaskSanitizer {
         }
         return count
     }
+
+    /**
+     * Sanitises a **complete config JSON** (C0.6.4).
+     *
+     * The per-builder sanitising covers the unified and legacy-vless paths; a user-authored `customConfig` (and any
+     * future builder) bypasses them by definition. This pass walks every `outbounds[].streamSettings.finalmask` so
+     * the hard ban holds on *every* path, including a config pasted by hand.
+     *
+     * Returns the input untouched when it is not a JSON object or when nothing was stripped, so unrelated
+     * formatting is preserved.
+     */
+    fun sanitizeConfigJson(raw: String?): String {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return raw.orEmpty()
+        val parsed = try {
+            JsonParser.parseString(trimmed)
+        } catch (e: Exception) {
+            return raw.orEmpty()
+        }
+        if (!parsed.isJsonObject) return raw.orEmpty()
+        val root = parsed.asJsonObject
+        val outbounds = root.get("outbounds") as? JsonArray ?: return raw.orEmpty()
+        var changed = false
+        outbounds.forEach { element ->
+            val outbound = element as? JsonObject ?: return@forEach
+            val stream = outbound.get("streamSettings") as? JsonObject ?: return@forEach
+            val mask = stream.get("finalmask") as? JsonObject ?: return@forEach
+            if (countForbidden(mask) == 0) return@forEach
+            changed = true
+            val cleaned = sanitize(mask)
+            if (cleaned == null) {
+                stream.remove("finalmask")
+            } else {
+                stream.add("finalmask", cleaned)
+            }
+        }
+        return if (changed) root.toString() else raw.orEmpty()
+    }
 }
