@@ -43,6 +43,14 @@ object AetherCoreManager {
     /** Core log lines are trimmed: a single runaway line must not dominate the app log. */
     private const val MAX_LOG_LINE = 512
 
+    /**
+     * File name the Aether core looks for when a Tor mode is requested (PERF-11).
+     *
+     * The binary itself is no longer bundled; keeping the name here means a custom build that drops it back into
+     * `libs/<abi>/` works without touching code.
+     */
+    private const val AETHER_TOR_PT_NAME = "liblyrebird.so"
+
     private val lock = ReentrantLock()
 
     @Volatile
@@ -118,9 +126,10 @@ object AetherCoreManager {
                 .directory(directory)
                 .redirectErrorStream(true)
 
-            // The core looks for its pluggable transports in a folder beside the binary, which is a
-            // read-only directory here. Tell it where the one this build ships actually is.
-            val torTransport = File(directory, AppConfig.AETHER_TOR_PT_BIN)
+            // PERF-11: the Tor pluggable transport is not bundled any more, so this block is normally a no-op. It is
+            // kept (and made name-free) so re-adding the binary to libs/ is enough to re-enable the Tor modes:
+            // the core looks for its transports beside the binary, which is a read-only directory here.
+            val torTransport = File(directory, AETHER_TOR_PT_NAME)
             if (torTransport.isFile) {
                 builder.environment()[AppConfig.ENV_AETHER_TOR_PT] = torTransport.absolutePath
             }

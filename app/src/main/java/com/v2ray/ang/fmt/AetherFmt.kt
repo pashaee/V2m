@@ -75,6 +75,13 @@ object AetherFmt : FmtBase() {
             LogUtil.w(TAG, "Unsupported Aether Tor mode '$torToken', link skipped")
             return null
         }
+        // PERF-11: an explicit, visible error at import time. Silently dropping a Tor mode would change what the
+        // user is buying; the profile is not created and the caller shows why.
+        val tor = torToken?.let { AetherTor.fromString(it) } ?: AetherTor.OFF
+        if (!tor.supportedInThisBuild) {
+            LogUtil.w(TAG, "Aether Tor mode '${tor.type}' is not supported in this build, link rejected")
+            return null
+        }
         config.aetherTor = torToken?.let { AetherTor.fromString(it).type }
 
         return config

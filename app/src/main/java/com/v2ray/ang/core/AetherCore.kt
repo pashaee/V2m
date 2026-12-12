@@ -65,6 +65,12 @@ data class AetherCore(
                     "Aether endpoint '${profileItem.server.orEmpty()}:${profileItem.serverPort.orEmpty()}' " +
                             "is not a valid host and port"
 
+                // PERF-11: the Tor PT binary is not shipped in this build. The profile still loads (no crash) and
+                // says why it cannot start, instead of silently dropping the user's anonymity chain.
+                !tor.supportedInThisBuild ->
+                    "Aether Tor mode '${tor.type}' is not supported in this build " +
+                            "(the Tor transport binary is not bundled); set tor=off to use WARP"
+
                 tor.reachesTorDirectly && !protocol.overMasque ->
                     "Tor can carry the tunnel only over MASQUE: " +
                             "'${tor.type}' does not work with '${protocol.type}'"

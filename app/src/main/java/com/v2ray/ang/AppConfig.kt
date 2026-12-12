@@ -147,13 +147,14 @@ object AppConfig {
      */
     const val AETHER_CORE_BIN = "libaether.so"
 
-    /** Executable name of the Psiphon client the core can carry the tunnel through. */
-    const val AETHER_PSIPHON_BIN = "libpsiphon-tunnel-core.so"
+    /**
+     * PERF-11: the Psiphon client and the Tor pluggable transport (`liblyrebird.so`) are no longer bundled.
+     * Together they were ~35 MB per ABI and neither is on this fork's optimised path; a profile that asks for Tor
+     * now reports "not supported in this build" instead of failing at process start. Re-adding either binary only
+     * requires restoring the constant(s) and the `libs/<abi>/` entries.
+     */
 
-    /** Pluggable transport the core runs for Tor; handed over through [ENV_AETHER_TOR_PT]. */
-    const val AETHER_TOR_PT_BIN = "liblyrebird.so"
-
-    /** Environment variable through which the app tells the core where its Tor transport lives. */
+    /** Environment variable through which the app can tell the core where its Tor transport lives. */
     const val ENV_AETHER_TOR_PT = "AETHER_TOR_PT"
 
     /** `aether://` share-link prefix; [EConfigType.AETHER] keeps the numeric id 500 of PattNG. */

@@ -3,6 +3,7 @@ package com.v2ray.ang.core
 import com.v2ray.ang.AppConfig
 import com.v2ray.ang.dto.entities.ProfileItem
 import com.v2ray.ang.enums.AetherProtocol
+import com.v2ray.ang.enums.AetherTor
 import com.v2ray.ang.enums.EConfigType
 import com.v2ray.ang.fmt.AetherFmt
 import org.junit.After
@@ -122,19 +123,31 @@ class AetherCoreTest {
 
     @Test
     fun torCarryingTheTunnelNeedsMasque() {
+        // PERF-11: the Tor binary is not bundled, so the "unsupported" verdict comes first for every protocol.
+        // The MASQUE rule is still enforced underneath (asserted on the policy below) and becomes visible again the
+        // moment the binary is restored.
         val core = AetherCore.of(profile(protocol = "wg", tor = "reverse"))
 
         assertNotNull(core.problem)
-        assertTrue(core.problem!!.contains("MASQUE"))
+        assertTrue(core.problem!!.contains("not supported in this build"))
     }
 
     @Test
-    fun torCarryingTheTunnelOverMasqueIsAccepted() {
+    fun torCarryingTheTunnelOverMasqueIsReportedAsUnsupported() {
+        // Was `…IsAccepted` before PERF-11 removed the pluggable transport.
         val core = AetherCore.of(profile(protocol = "masque", tor = "reverse"))
 
-        assertNull(core.problem)
-        assertEquals(listOf("--masque", "--tor-reverse"), core.arguments)
-        assertEquals(AppConfig.PORT_AETHER_TOR.toInt(), core.dialPort)
+        assertNotNull(core.problem)
+        assertTrue(core.problem!!.contains("not supported in this build"))
+        assertTrue(core.problem!!.contains("tor=off"))
+    }
+
+    @Test
+    fun theMasqueRequirementIsStillEncodedForWhenTheTransportReturns() {
+        assertTrue(AetherTor.REVERSE.reachesTorDirectly)
+        assertTrue(AetherTor.ONLY.reachesTorDirectly)
+        assertTrue(!AetherTor.CHAIN.reachesTorDirectly)
+        assertTrue(!AetherTor.OFF.reachesTorDirectly)
     }
 
     // ── rejection instead of a core that exits ──────────────────────────────────────────────
@@ -187,7 +200,8 @@ class AetherCoreTest {
 
     @Test
     fun aLinkRoundTrips() {
-        val link = "aether://162.159.192.1:443?protocol=masque&transport=h2&tor=chain#warp"
+        // PERF-11: a Tor link is rejected at import (explicitly), so the round-trip is asserted on the WARP form.
+        val link = "aether://162.159.192.1:443?protocol=masque&transport=h2#warp"
         val config = AetherFmt.parse(link)
 
         assertNotNull(config)
@@ -196,9 +210,15 @@ class AetherCoreTest {
         assertEquals("443", config.serverPort)
         assertEquals("masque", config.aetherProtocol)
         assertEquals("h2", config.aetherTransport)
-        assertEquals("chain", config.aetherTor)
         assertEquals("warp", config.remarks)
         assertEquals(link, AetherFmt.toUri(config))
+    }
+
+    @Test
+    fun aTorLinkIsRejectedWithAnExplicitError() {
+        // PERF-11: no silent downgrade — the import fails so the caller can say why.
+        val link = "aether://162.159.192.1:443?protocol=masque&tor=chain#warp"
+        assertNull(AetherFmt.parse(link))
     }
 
     @Test

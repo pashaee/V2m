@@ -86,6 +86,15 @@ enum class AetherTor(val type: String, val argument: String?) {
     /** Whether this mode dials out of Tor rather than through the tunnel, which needs HTTP/2. */
     val reachesTorDirectly: Boolean get() = this == REVERSE || this == ONLY
 
+    /**
+     * Whether this build can actually run the mode (PERF-11).
+     *
+     * The Tor pluggable-transport binary (`liblyrebird.so`, ~15 MB per ABI) is no longer shipped: it was the single
+     * largest avoidable payload and Tor is not the path this fork optimises. Every enum value is kept so a stored
+     * profile still *parses*; using a removed mode is reported instead of crashing.
+     */
+    val supportedInThisBuild: Boolean get() = this == OFF
+
     companion object {
         fun fromString(type: String?): AetherTor {
             val token = type?.trim().orEmpty()
