@@ -5,6 +5,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import com.v2ray.ang.AppConfig
+import com.v2ray.ang.core.NetworkFilter
 import com.v2ray.ang.core.ReloadBackoff
 import com.v2ray.ang.util.LogUtil
 import kotlinx.coroutines.CancellationException
@@ -58,11 +59,17 @@ class NetworkMonitor(
         NetworkRequest.Builder()
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
+            // HI-06: without NOT_VPN this request also matches the VPN network this app just created.
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             .build()
     }
 
     private val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
+            if (isVpnNetwork(network)) {
+                LogUtil.w(AppConfig.TAG, "NetworkMonitor: ignoring the VPN network itself as upstream")
+                return
+            }
             val previous = upstream
             upstream = network
             onUnderlyingNetworksChanged(arrayOf(network))
@@ -75,6 +82,14 @@ class NetworkMonitor(
         }
 
         override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            if (!NetworkFilter.isUsableUpstream(
+                    isVpn = networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN),
+                    hasInternet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
+                    notRestricted = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED),
+                )
+            ) {
+                return
+            }
             // Refresh the transport hint (used for the debounce choice) and the underlying networks, but
             // never trigger a reload from here: on mobile networks this fires on every cell change.
             val cellular = !networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
@@ -120,6 +135,11 @@ class NetworkMonitor(
             LogUtil.w(AppConfig.TAG, "NetworkMonitor: Failed to unregister callback", e)
         }
     }
+
+    /** True when [network] is this app's own VPN interface. */
+    private fun isVpnNetwork(network: Network): Boolean =
+        connectivity.getNetworkCapabilities(network)
+            ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
 
     private fun scheduleHandover(network: Network) {
         val debounceMs = if (upstreamIsCellular) HANDOVER_DEBOUNCE_CELLULAR_MS else HANDOVER_DEBOUNCE_WIFI_MS
