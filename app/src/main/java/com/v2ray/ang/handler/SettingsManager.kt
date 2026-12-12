@@ -298,6 +298,21 @@ object SettingsManager {
         encodeSubscription(DEFAULT_SUBSCRIPTION_ID, defaultSub)
     }
 
+    /** Aether core binaries and their loopback listeners. */
+
+    /**
+     * Loopback SOCKS5 port the Aether core serves, and therefore the port Xray dials.
+     *
+     * The bundled core binds this port unconditionally: it exposes no documented option to move it,
+     * so this is the single place a future core build with such an option would change. A profile
+     * whose port differs from this one would dial a closed listener, which is why the value is not a
+     * user setting.
+     */
+    fun getAetherListenPort(): Int = AppConfig.PORT_AETHER_SOCKS.toInt()
+
+    /** Loopback SOCKS5 port the core adds when Tor rides inside the tunnel (`--tor`). */
+    fun getAetherTorPort(): Int = AppConfig.PORT_AETHER_TOR.toInt()
+
     /**
      * Get the SOCKS port.
      * @return The SOCKS port.

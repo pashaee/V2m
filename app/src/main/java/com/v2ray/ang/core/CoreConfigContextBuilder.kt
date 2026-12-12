@@ -72,6 +72,10 @@ object CoreConfigContextBuilder {
                 CoreResolvedType.POLICYGROUP,
             )
 
+            // An Aether profile is one node served by its own core process. It is never chained with
+            // its subscription neighbours: the core, not Xray, owns that tunnel.
+            EConfigType.AETHER -> Pair(listOf(profile), CoreResolvedType.NORMAL)
+
             EConfigType.PROXYCHAIN -> {
                 val chainProfiles = resolveProxyChainProfiles(profile)
                 val type = if (chainProfiles.size <= 1) CoreResolvedType.NORMAL else CoreResolvedType.PROXYCHAIN

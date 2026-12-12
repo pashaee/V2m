@@ -608,6 +608,13 @@ object CoreConfigManager {
             }
         }
 
+        // A Custom config that carries a MASQUE outbound cannot be loaded by this core at all: the
+        // protocol does not exist here, so the file fails in infra/config/serial and nothing connects.
+        // The tunnel is handed to the Aether core instead, and the outbound is replaced — under its
+        // own tag, so `sockopt.dialerProxy` still names it — by the loopback SOCKS one that reaches
+        // it. A Custom config without MASQUE returns null here and is left byte-identical.
+        val aetherConversion = AetherMasqueJson.convert(json, SettingsManager.getAetherListenPort())
+
         if (!needTun()) {
             return JsonUtil.toJsonPretty(json)?.let { ConfigResult(true, configContext.guid, it) } ?: result
         }
@@ -645,6 +652,12 @@ object CoreConfigManager {
                 inboundTun.settings?.mtu = SettingsManager.getVpnMtu()
                 inboundsJson.add(JsonUtil.parseString(JsonUtil.toJson(inboundTun)))
             }
+        }
+
+        // Runs last so that the tun inbound added above counts as a live tag: a rule may legitimately
+        // target it, and only rules whose every inbound is absent are dead.
+        if (aetherConversion != null) {
+            AetherMasqueJson.dropUnreachableInboundRules(json)
         }
 
         return JsonUtil.toJsonPretty(json)?.let { ConfigResult(true, configContext.guid, it) } ?: result

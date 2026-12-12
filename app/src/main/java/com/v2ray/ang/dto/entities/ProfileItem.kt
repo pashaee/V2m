@@ -83,6 +83,17 @@ data class ProfileItem(
      * variant. New VLESS profiles default to on.
      */
     var allowUdp443: Boolean = false,
+
+    /**
+     * Aether options, stored as the tokens an `aether://` link and a PattNG profile carry.
+     *
+     * They are kept as text rather than as enum values so that a profile written by a build with a
+     * wider option set still round-trips: [com.v2ray.ang.enums.AetherProtocol] and friends decide at
+     * start time what the bundled core can actually be asked for.
+     */
+    var aetherProtocol: String? = null,
+    var aetherTransport: String? = null,
+    var aetherTor: String? = null,
 ) {
 
     companion object {

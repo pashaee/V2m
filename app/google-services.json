@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "380057322235",
+    "project_id": "v2m-app-53d7f",
+    "storage_bucket": "v2m-app-53d7f.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:380057322235:android:057f548d9e795cd430e65e",
+        "android_client_info": {
+          "package_name": "com.v2m.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyD1Oulb2Te3uFxlTL7rmEv09IIrLxQEnsc"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

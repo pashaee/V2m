@@ -177,6 +177,10 @@ object CoreServiceManager {
             CoreNativeManager.reconcileBrowserDialer("")
         }
 
+        // The Aether core must be serving its loopback listener before Xray is handed a config that
+        // dials it, otherwise Xray starts against a closed port and the profile looks broken.
+        ensureAetherCore(service, guid)
+
         startLoopWithCapabilityFallback(service, guid, tunFd, attempt = 0)
 
         stopBrowserDialerSafely()
@@ -198,6 +202,35 @@ object CoreServiceManager {
         }
         NotificationManager.startSpeedNotification()
         LogUtil.i(AppConfig.TAG, "StartCore-Manager: Core started successfully")
+    }
+
+    /**
+     * Starts the Aether core this run needs, if any, and stops a stale one when it needs none.
+     *
+     * Aether is a separate process that serves the tunnel on a loopback SOCKS5 port; the Xray config
+     * reaches it as an ordinary `socks` outbound. It is therefore started here — the one place that
+     * already owns "bring the core up" — so that the start, the network-handover reload and the stop
+     * keep a single order: tunnel first, Xray second.
+     *
+     * A profile that cannot run, or two profiles that need different cores, abort the start with a
+     * readable reason instead of leaving Xray dialling a port nothing listens on.
+     */
+    private fun ensureAetherCore(service: Service, guid: String) {
+        when (val resolution = AetherDependency.resolveFor(guid)) {
+            is AetherDependency.Resolution.None -> AetherCoreManager.stop()
+
+            is AetherDependency.Resolution.Unusable ->
+                error("Aether profile cannot run: ${resolution.message}")
+
+            is AetherDependency.Resolution.Conflicting ->
+                error(resolution.message)
+
+            is AetherDependency.Resolution.Single -> {
+                if (!AetherCoreManager.ensureStarted(service, resolution.core)) {
+                    error("Aether core did not start; see the log for the reason")
+                }
+            }
+        }
     }
 
     /**
@@ -311,6 +344,9 @@ object CoreServiceManager {
         CoreNativeManager.reconcileBrowserDialer("")
         stopBrowserDialerSafely()
 
+        // The Aether core outlives nothing: it is stopped with the Xray loop it feeds.
+        AetherCoreManager.stop()
+
         if (service != null) {
             MessageHelper.sendMsg2UI(service, AppConfig.MSG_STATE_STOP_SUCCESS, "")
             unregisterReceiverSafely(service)
@@ -337,6 +373,7 @@ object CoreServiceManager {
         clearConnectionTimerState()
         CoreNativeManager.reconcileBrowserDialer("")
         stopBrowserDialerSafely()
+        AetherCoreManager.stop()
         unregisterReceiverSafely(service)
         NotificationManager.cancelNotification()
     }

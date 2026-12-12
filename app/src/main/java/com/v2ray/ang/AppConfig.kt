@@ -126,6 +126,39 @@ object AppConfig {
     /** One-release opt-out for the legacy hand-written VLESS+TLS config path. */
     const val PREF_LEGACY_CUSTOM_VLESS = "pref_legacy_custom_vless"
 
+    // ── Aether core (userspace WARP/MASQUE) ────────────────────────────────────────────────────
+    //
+    // Aether is not a library: it is a separate Rust process that opens a loopback SOCKS5 listener,
+    // and the bundled Xray dials that listener as an ordinary `socks` outbound. Nothing about the
+    // tunnel, the TUN front end or the existing routing rules changes because of it.
+
+    /** Loopback SOCKS5 port the Aether core binds (its documented default). */
+    const val PORT_AETHER_SOCKS = "1819"
+
+    /** Loopback SOCKS5 port the core adds when Tor rides inside the tunnel (`--tor`). */
+    const val PORT_AETHER_TOR = "1820"
+
+    /**
+     * Executable name of the Aether core.
+     *
+     * It is packaged as a JNI library so the installer unpacks it into `nativeLibraryDir`, the only
+     * app-writable directory whose files are marked executable. This is why
+     * `packaging.jniLibs.useLegacyPackaging` must stay `true`.
+     */
+    const val AETHER_CORE_BIN = "libaether.so"
+
+    /** Executable name of the Psiphon client the core can carry the tunnel through. */
+    const val AETHER_PSIPHON_BIN = "libpsiphon-tunnel-core.so"
+
+    /** Pluggable transport the core runs for Tor; handed over through [ENV_AETHER_TOR_PT]. */
+    const val AETHER_TOR_PT_BIN = "liblyrebird.so"
+
+    /** Environment variable through which the app tells the core where its Tor transport lives. */
+    const val ENV_AETHER_TOR_PT = "AETHER_TOR_PT"
+
+    /** `aether://` share-link prefix; [EConfigType.AETHER] keeps the numeric id 500 of PattNG. */
+    const val AETHER = "aether://"
+
     /** Cache keys. */
     const val CACHE_SUBSCRIPTION_ID = "cache_subscription_id"
 

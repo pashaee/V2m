@@ -41,6 +41,7 @@ object CoreOutboundBuilder {
             EConfigType.WIREGUARD -> toOutboundWireguard(profileItem)
             EConfigType.HYSTERIA2 -> toOutboundHysteria2(profileItem)
             EConfigType.HTTP -> toOutboundHttp(profileItem)
+            EConfigType.AETHER -> toOutboundAether(profileItem)
             else -> null
         }
 
@@ -164,6 +165,13 @@ object CoreOutboundBuilder {
                 protocol = EConfigType.HYSTERIA.name.lowercase(),
                 settings = OutboundBean.OutSettingsBean(),
                 streamSettings = OutboundBean.StreamSettingsBean()
+            )
+
+            // Aether runs outside Xray: the core is a process with a loopback SOCKS5 listener, so
+            // the outbound is a plain `socks` one and carries no transport of its own.
+            EConfigType.AETHER -> OutboundBean(
+                protocol = EConfigType.SOCKS.name.lowercase(),
+                settings = OutboundBean.OutSettingsBean()
             )
 
             else -> null
@@ -360,6 +368,26 @@ object CoreOutboundBuilder {
                 settings.user = profileItem.username.orEmpty()
                 settings.pass = profileItem.password.orEmpty()
             }
+        }
+
+        return outboundBean
+    }
+
+    /**
+     * Builds the outbound that reaches an Aether profile.
+     *
+     * The Aether core owns the tunnel and serves it on a loopback SOCKS5 listener, so Xray dials that
+     * listener and routes everything else as before. The profile's own server and port describe the
+     * WARP peer the core dials, never something Xray connects to, which is why they are not used
+     * here — [AetherDependency.dialPort] is.
+     */
+    private fun toOutboundAether(profileItem: ProfileItem): OutboundBean? {
+        val outboundBean = createInitOutbound(EConfigType.AETHER) ?: return null
+
+        outboundBean.settings?.let { settings ->
+            settings.address = AppConfig.LOOPBACK
+            settings.port = AetherDependency.dialPort(profileItem)
+            settings.level = AppConfig.DEFAULT_LEVEL
         }
 
         return outboundBean
