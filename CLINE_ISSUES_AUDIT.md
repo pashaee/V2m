@@ -18,15 +18,15 @@ Old-document claims are adjudicated per file:line in **Appendix B** (confirmed /
 |---|---|---|---|
 | **Critical** (phase 1) | 6 | 5 | 1 (CR-04) |
 | **High** (phase 2) | 10 | 9 | 1 (HI-06) |
-| **Medium** (phase 3) | 17 | 17 | 0 |
-| **Low** (phase 4) | 14 | 14 | 0 |
-| **Total** | **47** | 45 | 2 |
+| **Medium** (phase 3) | 18 | 18 | 0 |
+| **Low** (phase 4) | 15 | 15 | 0 |
+| **Total** | **49** | 47 | 2 |
 
 ### Per category × tier
 
 | Category | CR | HI | ME | LO | Total |
 |---|---|---|---|---|---|
-| DNS | 0 | 2 | 2 | 0 | 4 |
+| DNS | 0 | 2 | 3 | 0 | 5 |
 | TUN/LIFECYCLE | 1 | 4 | 1 | 0 | 6 |
 | AETHER | 1 | 0 | 0 | 0 | 1 |
 | ROUTING | 1 | 0 | 1 | 0 | 2 |
@@ -34,7 +34,7 @@ Old-document claims are adjudicated per file:line in **Appendix B** (confirmed /
 | IMPORT/FMT | 1 | 0 | 2 | 0 | 3 |
 | SUBSCRIPTION | 0 | 1 | 1 | 0 | 2 |
 | SECURITY/IPC | 1 | 1 | 1 | 0 | 3 |
-| UI/STATE | 0 | 1 | 3 | 1 | 5 |
+| UI/STATE | 0 | 1 | 3 | 2 | 6 |
 | BACKGROUND | 0 | 0 | 0 | 0 | 0 |
 | ROOT | 0 | 0 | 1 | 0 | 1 |
 | DIALER | 0 | 0 | 1 | 0 | 1 |
@@ -43,7 +43,7 @@ Old-document claims are adjudicated per file:line in **Appendix B** (confirmed /
 | TEST | 0 | 0 | 0 | 2 | 2 |
 | I18N | 0 | 0 | 0 | 1 | 1 |
 | DOC | 0 | 0 | 0 | 1 | 1 |
-| **Total** | **6** | **10** | **17** | **14** | **47** |
+| **Total** | **6** | **10** | **18** | **15** | **49** |
 
 ### Coverage guarantee
 
@@ -521,7 +521,36 @@ New Low findings registered during phase 2 (not fixed, per scope): **LO-13**, **
 
 ## 3. Medium findings (phase 3)
 
+**Phase-3 status (branch `fix/phase3-medium`, 2026-12-12):** see `CLINE_PHASE3_REPORT.md` for diffs, tests and the
+toolchain limitation. IDs unchanged.
+
+| ID | Status | Commit |
+|---|---|---|
+| ME-03 | **fixed** | `8bdff43` |
+| ME-04 | **fixed** (clears the known `UtilsTest` failure) | `8bdff43` |
+| ME-07 | **fixed** | `70871d4` |
+| ME-08 | **fixed** (MTU path; port-field rejection partial) | `70871d4` |
+| ME-18 | **fixed** | `70871d4` |
+| ME-05 | **unverified** (code + test written; local gate blocked) | `ac384bb` |
+| ME-09 | **unverified** (code + test written) | `ac384bb` |
+| ME-10 | **unverified** (test pending) | `ac384bb` |
+| ME-11 | **unverified** (test pending) | `ac384bb` |
+| ME-12 | **unverified** (code + test written) | `ac384bb` |
+| ME-14 | **unverified** (test pending) | `ac384bb` |
+| ME-16 | **unverified** (test pending) | `ac384bb` |
+| ME-17 | **not started** | — |
+| ME-01 / ME-02 / ME-06 / ME-15 | **not started** | — |
+
 > Format is condensed: severity/rule · category · files · root · repro · fix · acceptance.
+
+### ME-18 — Resolver validation at save time (registered in phase 3)
+**Med** (E5, رایج) · DNS · `handler/SettingsManager.kt` (remote-DNS getter), `core/DnsResolverValidation.kt`,
+`ui/settings/SettingsActivity.kt` (validator). Root: HI-05 refuses to enable the local DNS hijack when the resolver
+hostname cannot be pinned, but the value was still persisted and the skip was only logged. Repro: type
+`https://unresolvable.example/dns-query` → saved; the app then silently runs without the DNS module. Fix: reject the
+value in the settings dialog (`validator` + `settings_invalid_remote_dns`), keeping IP-literal resolvers and
+resolvable hostnames accepted. Accept: an unresolvable resolver cannot be saved; a valid DoH hostname works. Test:
+`DnsResolverSaveValidationTest`. **Deps** HI-05, ME-03.
 
 ### ME-17 — Capability verdicts are not tied to the core version (registered during phase 1)
 **Med** (E5, نادر) · STORAGE · `core/CoreConfigCapabilities.kt:20-21` (`KEY_DNS_QUERY_STRATEGY`,
@@ -600,6 +629,7 @@ Test: JVM codec/versioning test. **Deps** CR-05 (touches the same gate).
 | LO-12 | `error()`/`require()` used for control flow; `geosite:cn` not deduped | CODE-HEALTH | `:670`, `:962`, `:1042`, `:1095-1102` | return `Result`; `distinct()` |
 | LO-13 | Update checker picks the fdroid APK by `APPLICATION_ID.contains("fdroid")`, which is never true for `com.v2m.app` (audit D-05) | UI/STATE | `handler/UpdateCheckerManager.kt:100` | compare the flavour (`BuildConfig.DISTRIBUTION`) instead; phase 4 |
 | LO-14 | `AppPickerViewModelTest` cannot run on JDK 25 (mockito-inline instrumentation fails) | TEST | `app/src/test/.../AppPickerViewModelTest.kt:39` | test-infrastructure fix (or a JDK-17 test toolchain); phase 4 |
+| LO-15 | The periodic subscription run no longer posts the foreground "updating" notification (HI-01 moved the work into the worker, which is what made the outcome observable) | UI/STATE | `handler/SubscriptionUpdater.kt` (`UpdateTask`), `service/SubscriptionUpdateService.kt` | optional progress notification from `:bg`; phase 4 |
 
 ---
 
@@ -692,6 +722,17 @@ Test: JVM codec/versioning test. **Deps** CR-05 (touches the same gate).
 | C-07 | Root mode leaves iptables rules behind after a daemon kill (blackhole until restart) | `kill -9` the daemon in root mode, then `iptables -t mangle -L` | High with E6 discount |
 | C-08 | `AetherCoreManager.awaitListeners` can match another app's listener on 1819 | `ss -ltnp` before starting an Aether profile | Low (PID/owner check) |
 
+### Probe log
+
+| Phase | Date | Device | Result |
+|---|---|---|---|
+| 1 | 2026-12-12 | none (`adb devices` empty) | not probed |
+| 2 | 2026-12-12 | none | not probed |
+| 3 | 2026-12-12 | none | not probed; **ME-19 candidate (first connect with a poisoned DNS and no cache hangs) not registered** — it stays a hypothesis |
+
+No hypothesis above was promoted to a finding in phases 1–3, so no new High/Critical tier was added.
+
+
 ### Phase-2 probe status (2026-12-12)
 
 No device/emulator was attached during phase 1 or phase 2 (`adb devices` empty), so **none** of the probes above
@@ -718,7 +759,7 @@ were executed and no hypothesis was promoted to a finding:
 
 ## Executive summary
 
-**47 findings** — 6 Critical · 10 High · 17 Medium · 14 Low. 45 confirmed by code, 2 device-pending
+**49 findings** — 6 Critical · 10 High · 18 Medium · 15 Low. 47 confirmed by code, 2 device-pending
 (CR-04, HI-06). Previous documents re-tested: 21 confirmed, 5 refuted, 10 already fixed. Phase-1 status is in §1
 and phase-2 status in §2 (9 fixed + HI-06 device-pending); ME-17 (phase 1) and LO-13/LO-14 (phase 2) are registered
 only.
