@@ -151,6 +151,19 @@ android {
             // android.util.Log and friends are stubs on a plain JVM; returning defaults keeps the
             // outbound/config unit tests (which exercise logging paths) runnable without Robolectric.
             isReturnDefaultValues = true
+            all { test ->
+                // LO-14: mockito 5.2 (byte-buddy 1.14) predates the JDK that ships with current Android Studio,
+                // so its inline mock maker refuses to instrument ("unsupported class file version") and
+                // AppPickerViewModelTest failed on every run. These two flags are the documented escape hatch:
+                // they let byte-buddy instrument a newer class-file version and allow the agent to self-attach.
+                // Test infrastructure only — no product behaviour changes.
+                test.systemProperty("net.bytebuddy.experimental", "true")
+                test.jvmArgs("-Djdk.attach.allowAttachSelf=true")
+                test.testLogging {
+                    events("failed", "skipped")
+                    exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+                }
+            }
         }
     }
 
