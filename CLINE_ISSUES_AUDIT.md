@@ -19,8 +19,8 @@ Old-document claims are adjudicated per file:line in **Appendix B** (confirmed /
 | **Critical** (phase 1) | 6 | 5 | 1 (CR-04) |
 | **High** (phase 2) | 10 | 9 | 1 (HI-06) |
 | **Medium** (phase 3) | 17 | 17 | 0 |
-| **Low** (phase 4) | 12 | 12 | 0 |
-| **Total** | **45** | 43 | 2 |
+| **Low** (phase 4) | 14 | 14 | 0 |
+| **Total** | **47** | 45 | 2 |
 
 ### Per category × tier
 
@@ -34,16 +34,16 @@ Old-document claims are adjudicated per file:line in **Appendix B** (confirmed /
 | IMPORT/FMT | 1 | 0 | 2 | 0 | 3 |
 | SUBSCRIPTION | 0 | 1 | 1 | 0 | 2 |
 | SECURITY/IPC | 1 | 1 | 1 | 0 | 3 |
-| UI/STATE | 0 | 1 | 3 | 0 | 4 |
+| UI/STATE | 0 | 1 | 3 | 1 | 5 |
 | BACKGROUND | 0 | 0 | 0 | 0 | 0 |
 | ROOT | 0 | 0 | 1 | 0 | 1 |
 | DIALER | 0 | 0 | 1 | 0 | 1 |
 | PERF | 0 | 0 | 1 | 0 | 1 |
 | CODE-HEALTH | 0 | 0 | 0 | 9 | 9 |
-| TEST | 0 | 0 | 0 | 1 | 1 |
+| TEST | 0 | 0 | 0 | 2 | 2 |
 | I18N | 0 | 0 | 0 | 1 | 1 |
 | DOC | 0 | 0 | 0 | 1 | 1 |
-| **Total** | **6** | **10** | **17** | **12** | **45** |
+| **Total** | **6** | **10** | **17** | **14** | **47** |
 
 ### Coverage guarantee
 
@@ -263,6 +263,24 @@ New finding registered during phase 1: **ME-17** (capability verdicts are not ti
 ---
 
 ## 2. High findings (phase 2)
+
+**Phase-2 status (branch `fix/phase2-high`, 2026-12-12):** see `CLINE_PHASE2_REPORT.md` for roots, diffs, tests and
+remaining risks. IDs unchanged.
+
+| ID | Status | Commit | Note |
+|---|---|---|---|
+| HI-01 | **fixed** | `ce60645` | worker owns the update; `lastUpdated` only on success; error row; retry capped at 5 with backoff |
+| HI-02 | **fixed** | `eae4c36` | prepare→swap reload (build outside `coreLock`, 3 s watchdog, generation supersede); H-16 backoff fix |
+| HI-03 | **fixed** | `eae4c36` | verified stop (20 × 100 ms); TUN kept open when the core survives; `FAILED` state |
+| HI-10 | **fixed** | `eae4c36` | restart generation; a stop in the window cancels the queued start |
+| HI-07 | **fixed** | `eae4c36` | `ServiceHandle` strong reference; `SoftReference` removed |
+| HI-08 | **fixed** | `d80065f` | `http-local` always loopback; partial SOCKS credentials force loopback |
+| HI-09 | **fixed** | `d51b9e5` | `migration_version` + `routing_rulesets_initialised` under the MMKV lock; empty ruleset stays empty |
+| HI-05 | **fixed** | `d80065f` | resolver hostname bootstrap with bogon validation; hijack gated when unpinned |
+| HI-04 | **fixed** | `d80065f` | only validated addresses are pinned; last-good cache (24 h); otherwise the domain stays as-is |
+| HI-06 | **device-pending** | `6b47629` | `NOT_VPN` request + `TRANSPORT_VPN` guard; C-03 probe pending (escalates to Critical if it confirms adoption) |
+
+New Low findings registered during phase 2 (not fixed, per scope): **LO-13**, **LO-14** — see §4.
 
 ### HI-01 — The subscription worker stamps `lastUpdated` and returns success *before* updating; failures are invisible and retried only two hours later
 
@@ -580,6 +598,8 @@ Test: JVM codec/versioning test. **Deps** CR-05 (touches the same gate).
 | LO-10 | Stale artifacts in the repo root (`ISSUES_ANALYSIS_FULL.md.bak`, `build_phase1.log`, `key-base64.txt`) | DOC | repo root listing | move to `docs/`, delete the key file |
 | LO-11 | `ArrayList<Any>` for DNS servers loses type safety | CODE-HEALTH | `core/CoreConfigManager.kt:1204`, `:1103-1109` | sealed type |
 | LO-12 | `error()`/`require()` used for control flow; `geosite:cn` not deduped | CODE-HEALTH | `:670`, `:962`, `:1042`, `:1095-1102` | return `Result`; `distinct()` |
+| LO-13 | Update checker picks the fdroid APK by `APPLICATION_ID.contains("fdroid")`, which is never true for `com.v2m.app` (audit D-05) | UI/STATE | `handler/UpdateCheckerManager.kt:100` | compare the flavour (`BuildConfig.DISTRIBUTION`) instead; phase 4 |
+| LO-14 | `AppPickerViewModelTest` cannot run on JDK 25 (mockito-inline instrumentation fails) | TEST | `app/src/test/.../AppPickerViewModelTest.kt:39` | test-infrastructure fix (or a JDK-17 test toolchain); phase 4 |
 
 ---
 
@@ -672,6 +692,19 @@ Test: JVM codec/versioning test. **Deps** CR-05 (touches the same gate).
 | C-07 | Root mode leaves iptables rules behind after a daemon kill (blackhole until restart) | `kill -9` the daemon in root mode, then `iptables -t mangle -L` | High with E6 discount |
 | C-08 | `AetherCoreManager.awaitListeners` can match another app's listener on 1819 | `ss -ltnp` before starting an Aether profile | Low (PID/owner check) |
 
+### Phase-2 probe status (2026-12-12)
+
+No device/emulator was attached during phase 1 or phase 2 (`adb devices` empty), so **none** of the probes above
+were executed and no hypothesis was promoted to a finding:
+
+* **C-03** (NetworkMonitor adopting the VPN's own network): the guard is implemented (HI-06) but the probe that
+  would confirm the original misbehaviour is still pending. If it confirms adoption, HI-06 escalates to Critical
+  per E1 — a note, not a renumber.
+* **C-01** (IPv6 leak vs hard-fail): CR-04 remains `device-pending`.
+* **C-04 / C-05 / C-06 / C-07**: no effect observed yet; the corresponding `HI-11…HI-13` IDs stay reserved and
+  uncreated (they are only filed after a confirmed probe).
+* **C-08**: covered by the CR-06 owner check; a device probe would only close it.
+
 ## Appendix D — Architecture-map vs. code discrepancies
 
 | # | Map says | Code says | Impact |
@@ -685,9 +718,10 @@ Test: JVM codec/versioning test. **Deps** CR-05 (touches the same gate).
 
 ## Executive summary
 
-**45 findings** — 6 Critical · 10 High · 17 Medium · 12 Low. 43 confirmed by code, 2 device-pending
-(CR-04, HI-06). Previous documents re-tested: 21 confirmed, 5 refuted, 10 already fixed. Phase-1 status per ID is in
-§1 (6 fixed/device-pending + ME-13 dependency; ME-17 registered).
+**47 findings** — 6 Critical · 10 High · 17 Medium · 14 Low. 45 confirmed by code, 2 device-pending
+(CR-04, HI-06). Previous documents re-tested: 21 confirmed, 5 refuted, 10 already fixed. Phase-1 status is in §1
+and phase-2 status in §2 (9 fixed + HI-06 device-pending); ME-17 (phase 1) and LO-13/LO-14 (phase 2) are registered
+only.
 
 **Top 5 risk areas**
 
