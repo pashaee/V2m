@@ -521,8 +521,8 @@ New Low findings registered during phase 2 (not fixed, per scope): **LO-13**, **
 
 ## 3. Medium findings (phase 3)
 
-**Phase-3 status (branch `fix/phase3-medium`, 2026-12-12):** see `CLINE_PHASE3_REPORT.md` for diffs, tests and the
-toolchain limitation. IDs unchanged.
+**Phase-3 status (branch `fix/phase3-medium`, 2026-12-12):** gate green — both flavours assemble, 197 tests per
+flavour with only the allowed LO-14 failure. See `CLINE_PHASE3_REPORT.md`. IDs unchanged.
 
 | ID | Status | Commit |
 |---|---|---|
@@ -531,13 +531,13 @@ toolchain limitation. IDs unchanged.
 | ME-07 | **fixed** | `70871d4` |
 | ME-08 | **fixed** (MTU path; port-field rejection partial) | `70871d4` |
 | ME-18 | **fixed** | `70871d4` |
-| ME-05 | **unverified** (code + test written; local gate blocked) | `ac384bb` |
-| ME-09 | **unverified** (code + test written) | `ac384bb` |
-| ME-10 | **unverified** (test pending) | `ac384bb` |
-| ME-11 | **unverified** (test pending) | `ac384bb` |
-| ME-12 | **unverified** (code + test written) | `ac384bb` |
-| ME-14 | **unverified** (test pending) | `ac384bb` |
-| ME-16 | **unverified** (test pending) | `ac384bb` |
+| ME-05 | **fixed** | `ac384bb` |
+| ME-09 | **fixed** | `ac384bb` |
+| ME-10 | **fixed (test pending)** | `ac384bb` |
+| ME-11 | **fixed (test pending)** | `ac384bb` |
+| ME-12 | **fixed** | `ac384bb` |
+| ME-14 | **fixed (test pending)** | `ac384bb` |
+| ME-16 | **fixed (test pending)** | `ac384bb` |
 | ME-17 | **not started** | — |
 | ME-01 / ME-02 / ME-06 / ME-15 | **not started** | — |
 
@@ -568,7 +568,7 @@ Test: JVM codec/versioning test. **Deps** CR-05 (touches the same gate).
 **Med** (E5, رایج) · IMPORT/FMT · `handler/AngConfigManager.kt:294-301` (`Utils.getUuid()` per profile), `util/Utils.kt:276-283`. Root: no content hash/dedupe; `append=true` (UI path) appends duplicates. Repro: import the same `vless://` twice → two identical rows, two test results, doubled subscription tests. Fix: derive the key from a stable hash of the canonical profile (or dedupe by `server+port+uuid+network`). Accept: second import is a no-op (or updates in place). Test: JVM import twice → list size 1.
 
 ### ME-03 — `isIpInCidr`/`isPrivateAddress` are IPv4-only, so IPv6 private resolvers and LAN URLs escape the checks
-**Med** (E5, نادر) · DNS · `util/Utils.kt:512-540` (`inetAddressToLong`, 32-bit mask), `core/CoreConfigManager.kt:1524-1525` (`isPrivateAddress`), `util/Utils.kt:424-450` (`isValidSubUrl` private check). Root: an IPv6 address is converted with 4-byte math; `fc00::/7`/`fe80::/10` never match → the "private resolver" warning never fires and LAN IPv6 subscription URLs are rejected. Repro: remote DNS `[fd00::1]:53` → no warning; subscription `http://[fd00::1]/sub` → "invalid URL". Fix: use `InetAddress` byte arrays / `BigInteger` for both families. Accept: both families classified correctly. Test: JVM cases for v4/v6/edge.
+**Med** (E5, نادر) · DNS · `util/Utils.kt:512-540` (`inetAddressToLong`, 32-bit mask), `core/CoreConfigManager.kt:1524-1525` (`isPrivateAddress`), `util/Utils.kt:424-450` (`isValidSubUrl` private check). Root: an IPv6 address is converted with 4-byte math; `fc00::/7`/`fe80::/10` never match → the "private resolver" warning never fires and LAN IPv6 subscription URLs are rejected. Repro: remote DNS `[fd00::1]:53` → no warning; subscription `http://[fd00::1]/sub` → "invalid URL". Fix: use `InetAddress` byte arrays / `BigInteger` for both families. Accept: both families classified correctly. Test: `CidrDualStackTest`. Follow-up (phase 3): `DnsBootstrapPolicy.isBogon` keeps an explicit `255.255.255.255` case, because limited broadcast is outside `224/4` and would otherwise be pinnable.
 
 ### ME-04 — `isIpAddress` accepts out-of-range CIDR prefixes and leaves the suffix in the host
 **Med** (E3/E5, نادر) · IMPORT/FMT · `util/Utils.kt:138-180`. Root: the CIDR branch only checks `arr[1].toInt() > -1`; `10.0.0.0/99` is accepted and `1.2.3.4/24` is treated as a plain address for matching purposes. Repro: a profile with `server=1.2.3.4/24` is accepted and later dialled verbatim. Fix: validate `0..32` / `0..128` per family and reject a prefix in a *host* field. Accept: invalid values are rejected with a message. Test: JVM table test.

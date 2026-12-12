@@ -55,6 +55,8 @@ internal object DnsBootstrapPolicy {
         val value = ip?.trim()?.removePrefix("[")?.removeSuffix("]") ?: return true
         if (value.isEmpty()) return true
         if (!Utils.isIpAddress(value)) return true
+        // Limited broadcast is not inside 224/4, so the private-range helper does not cover it.
+        if (value == "255.255.255.255") return true
         return Utils.isPrivateAddress(value)
     }
 

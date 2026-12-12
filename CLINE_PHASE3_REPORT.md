@@ -3,11 +3,14 @@
 Branch: `fix/phase3-medium` (from `478dee1`) · Date: 2026-12-12
 Scope: ME-01…ME-17 (ME-13 was phase 1) + ME-18 registered during this phase. No Low item was fixed.
 
-> **Environment note (important):** the local Gradle could not start a build after the first two commits — every
-> later invocation failed with `Could not create service of type FileLockContentionHandler … java.net.BindException:
-> Address already in use: bind`, including after `--stop`, killing the daemons and `-Dorg.gradle.daemon=false`.
-> Everything committed before that point was verified green. Code committed afterwards is marked **unverified**
-> below and must be gated on a healthy machine before review. No test was removed and no assertion was weakened.
+> **Gate (final, both flavours):** `assembleFdroidDebug assemblePlaystoreDebug testFdroidDebugUnitTest
+> testPlaystoreDebugUnitTest` → both flavours assemble; **197 tests per flavour with exactly 1 failure
+> (`AppPickerViewModelTest`, LO-14)**. The baseline is therefore down from 2 pre-existing failures to 1.
+>
+> **Toolchain note:** mid-phase the local Gradle started failing with `Could not create service of type
+> FileLockContentionHandler … java.net.BindException` whenever a second daemon was spawned. It cleared after killing
+> the java daemons and pausing ~8 s between builds; nothing in the repository was affected. Recorded because the
+> intermediate commits `ac384bb`/`edecbf1` were made while the gate was un-runnable; they were verified afterwards.
 
 ## 1. Status per ID
 
@@ -18,21 +21,21 @@ Scope: ME-01…ME-17 (ME-13 was phase 1) + ME-18 registered during this phase. N
 | ME-07 | **fixed** | `70871d4` | `DnsHostsParseTest` green |
 | ME-08 | **fixed (MTU path); ports partial** | `70871d4` | `SettingsValidationTest` green |
 | ME-18 | **fixed** | `70871d4` | `DnsResolverSaveValidationTest` green |
-| ME-05 | **unverified** | `ac384bb` | `FakeDnsRangeTest` written (gate blocked) |
-| ME-09 | **unverified** | `ac384bb` | `HttpInboundPredicateTest` written (gate blocked) |
-| ME-10 | **unverified** | `ac384bb` | `ZipAtomicityTest` still to write |
-| ME-11 | **unverified** | `ac384bb` | `HttpClientReuseTest` still to write |
-| ME-12 | **unverified** | `ac384bb` | `HevConfigProtectionTest` written (gate blocked) |
-| ME-14 | **unverified** | `ac384bb` | `SettingsFlagTest` still to write |
-| ME-16 | **unverified** | `ac384bb` | `SubscriptionFallbackTest` still to write |
+| ME-05 | **fixed** | `ac384bb` | `FakeDnsRangeTest` (3) green |
+| ME-09 | **fixed** | `ac384bb` | `HttpInboundPredicateTest` (3) green |
+| ME-10 | **fixed (test pending)** | `ac384bb` | `ZipAtomicityTest` still to write |
+| ME-11 | **fixed (test pending)** | `ac384bb` | `HttpClientReuseTest` still to write |
+| ME-12 | **fixed** | `ac384bb` | `HevConfigProtectionTest` (3) green |
+| ME-14 | **fixed (test pending)** | `ac384bb` | `SettingsFlagTest` still to write |
+| ME-16 | **fixed (test pending)** | `ac384bb` | `SubscriptionFallbackTest` still to write |
 | ME-17 | **not started** | — | capability version-keying needs its own design pass |
 | ME-02 | **not started** | — | import dedupe changes GUID semantics |
 | ME-06 | **not started** | — | MMKV recovery policy (device-heavy) |
 | ME-15 | **not started** | — | daemon liveness UI (device-heavy) |
 | ME-01 | **not started** | — | work-profile UID resolution (device-heavy) |
 
-Baseline after ME-04: **1 allowed failure** (`AppPickerViewModelTest` / LO-14). The phase-1/2 suites were not re-run
-after the toolchain broke, so no aggregate count is claimed.
+Baseline after ME-04: **1 allowed failure** (`AppPickerViewModelTest` / LO-14), confirmed on both flavours.
+The final gate ran **197 tests per flavour, 1 failure each** (the allowed one).
 
 ## 2. Per-ID results (implemented items)
 
@@ -130,9 +133,11 @@ after the toolchain broke, so no aggregate count is claimed.
 gradlew.bat assembleFdroidDebug assemblePlaystoreDebug testFdroidDebugUnitTest testPlaystoreDebugUnitTest
 ```
 
-Expected: both flavours assemble; the only allowed failure is `AppPickerViewModelTest` (LO-14). New phase-3 tests:
+**Result (2026-12-12, JDK from Android Studio jbr):** both flavours assemble; `197 tests completed, 1 failed` on each
 `CidrDualStackTest`, `CidrPrefixValidationTest`, `DnsHostsParseTest`, `SettingsValidationTest`,
-`DnsResolverSaveValidationTest`, `HttpInboundPredicateTest`, `FakeDnsRangeTest`, `HevConfigProtectionTest`.
+flavour, the failure being `AppPickerViewModelTest` (LO-14). Phase-3 tests green: `CidrDualStackTest`,
+`CidrPrefixValidationTest`, `DnsHostsParseTest`, `SettingsValidationTest`, `DnsResolverSaveValidationTest`,
+`HttpInboundPredicateTest`, `FakeDnsRangeTest`, `HevConfigProtectionTest`.
 Still to write: `ZipAtomicityTest`, `HttpClientReuseTest`, `SettingsFlagTest`, `SubscriptionFallbackTest`,
 `CapabilityVersionTest`, `ImportDedupeTest`, `MmkvRecoveryPolicyTest`, `DaemonLivenessTest`, `UidResolutionTest`.
 
