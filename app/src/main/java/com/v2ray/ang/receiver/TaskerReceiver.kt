@@ -3,17 +3,20 @@ package com.v2ray.ang.receiver
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.text.TextUtils
 import com.v2ray.ang.AppConfig
 import com.v2ray.ang.core.LauncherManager
+import com.v2ray.ang.handler.MmkvManager
+import com.v2ray.ang.handler.TaskerCommand
 import com.v2ray.ang.util.LogUtil
 
 class TaskerReceiver : BroadcastReceiver() {
 
     /**
-     * This method is called when the BroadcastReceiver is receiving an Intent broadcast.
-     * It retrieves the bundle from the intent and checks the switch and guid values.
-     * Depending on the switch value, it starts or stops the V2Ray service.
+     * Executes a Tasker/Locale "fire setting" broadcast.
+     *
+     * The receiver stays exported (Tasker is a third-party app, so a signature permission would break the
+     * feature). Every bundle must therefore carry the token the plugin editor stored, and the target GUID
+     * must still exist; anything else is ignored.
      *
      * @param context The Context in which the receiver is running.
      * @param intent The Intent being received.
@@ -21,16 +24,29 @@ class TaskerReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         try {
             val bundle = intent?.getBundleExtra(AppConfig.TASKER_EXTRA_BUNDLE)
-            val switch = bundle?.getBoolean(AppConfig.TASKER_EXTRA_BUNDLE_SWITCH, false)
-            val guid = bundle?.getString(AppConfig.TASKER_EXTRA_BUNDLE_GUID).orEmpty()
+            val command = TaskerCommand.parse(
+                switch = bundle?.getBoolean(AppConfig.TASKER_EXTRA_BUNDLE_SWITCH, false),
+                guid = bundle?.getString(AppConfig.TASKER_EXTRA_BUNDLE_GUID),
+                token = bundle?.getString(AppConfig.TASKER_EXTRA_BUNDLE_TOKEN),
+                expectedToken = taskerToken(),
+            )
 
-            if (switch == null || TextUtils.isEmpty(guid)) {
+            if (command == null) {
+                LogUtil.w(
+                    AppConfig.TAG,
+                    "TaskerReceiver: ignored an unauthenticated or malformed request " +
+                            "(re-save the Tasker action after upgrading)"
+                )
                 return
-            } else if (switch) {
-                if (guid == AppConfig.TASKER_DEFAULT_GUID) {
+            }
+
+            if (command.switch) {
+                if (command.guid == AppConfig.TASKER_DEFAULT_GUID) {
                     LauncherManager.startServiceFromToggle(context)
+                } else if (MmkvManager.decodeServerConfig(command.guid) != null) {
+                    LauncherManager.startService(context, command.guid)
                 } else {
-                    LauncherManager.startService(context, guid)
+                    LogUtil.w(AppConfig.TAG, "TaskerReceiver: unknown profile guid, ignoring")
                 }
             } else {
                 LauncherManager.stopService(context)
@@ -39,4 +55,8 @@ class TaskerReceiver : BroadcastReceiver() {
             LogUtil.e(AppConfig.TAG, "Error processing Tasker broadcast", e)
         }
     }
+
+    /** Reads the provisioned token without creating one (a broadcast must never provision). */
+    private fun taskerToken(): String? =
+        MmkvManager.decodeSettingsString(AppConfig.PREF_TASKER_TOKEN)
 }

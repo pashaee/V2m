@@ -205,6 +205,12 @@ object AppConfig {
     const val TASKER_EXTRA_BUNDLE_GUID = "tasker_extra_bundle_guid"
     const val TASKER_DEFAULT_GUID = "Default"
 
+    /** Token that the plugin editor puts into the bundle; the receiver refuses bundles without it. */
+    const val TASKER_EXTRA_BUNDLE_TOKEN = "tasker_extra_bundle_token"
+
+    /** Settings key holding that token (created on first use, never exported/logged). */
+    const val PREF_TASKER_TOKEN = "pref_tasker_token"
+
     /** Tags for different proxy modes. */
     const val TAG_PROXY = "proxy"
     const val TAG_DIRECT = "direct"

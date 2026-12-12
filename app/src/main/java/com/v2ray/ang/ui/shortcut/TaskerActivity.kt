@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import com.v2ray.ang.AppConfig
 import com.v2ray.ang.R
 import com.v2ray.ang.handler.MmkvManager
+import com.v2ray.ang.handler.TaskerTokenManager
 import com.v2ray.ang.ui.base.BaseComponentActivity
 import com.v2ray.ang.ui.compose.AppTopBar
 import com.v2ray.ang.ui.compose.SettingsSwitchItem
@@ -103,6 +104,9 @@ class TaskerActivity : BaseComponentActivity() {
         val extraBundle = Bundle()
         extraBundle.putBoolean(AppConfig.TASKER_EXTRA_BUNDLE_SWITCH, switchState.value)
         extraBundle.putString(AppConfig.TASKER_EXTRA_BUNDLE_GUID, lstGuid[position])
+        // The receiver is exported (Tasker is a third-party app), so the fired bundle must carry the
+        // token that proves it came from a configuration this app produced.
+        extraBundle.putString(AppConfig.TASKER_EXTRA_BUNDLE_TOKEN, TaskerTokenManager.current())
         val intent = Intent()
 
         val remarks = lstData[position]

@@ -340,6 +340,9 @@
             </intent-filter>
         </activity>
 
+        <!-- Stays exported: Tasker is a third-party app, so a signature permission would break the plugin.
+             Every fired bundle must instead carry the token that TaskerActivity stored at edit time
+             (TaskerReceiver validates it); see TaskerCommand/TaskerTokenManager. -->
         <receiver
             android:name=".receiver.TaskerReceiver"
             android:exported="true"
