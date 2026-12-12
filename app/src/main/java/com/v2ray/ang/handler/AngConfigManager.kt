@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import android.text.TextUtils
 import com.v2ray.ang.AppConfig
 import com.v2ray.ang.core.CoreConfigManager
+import com.v2ray.ang.core.CoreServiceManager
+import com.v2ray.ang.core.SubscriptionFetchPolicy
 import com.v2ray.ang.dto.SubscriptionUpdateResult
 import com.v2ray.ang.dto.UrlContentRequest
 import com.v2ray.ang.dto.entities.ProfileItem
@@ -546,8 +548,12 @@ object AngConfigManager {
             }
             // ME-16: a direct (outside the tunnel) subscription fetch exposes the URL/token to the ISP path
             // and is usually blocked anyway; it is opt-in now.
-            if (configText.isEmpty() && SettingsManager.isDirectSubscriptionFetchAllowed()) {
-                LogUtil.i(AppConfig.TAG, "Subscription update: local proxy unavailable, falling back to a direct fetch")
+            if (configText.isEmpty() && SubscriptionFetchPolicy.canFetchDirectly(
+                    optIn = SettingsManager.isDirectSubscriptionFetchAllowed(),
+                    tunnelRunning = CoreServiceManager.isRunning(),
+                )
+            ) {
+                LogUtil.i(AppConfig.TAG, "Subscription update: ${SubscriptionFetchPolicy.describe(SettingsManager.isDirectSubscriptionFetchAllowed(), CoreServiceManager.isRunning())}")
                 configText = try {
                     HttpUtil.getUrlContentWithUserAgent(
                         UrlContentRequest(

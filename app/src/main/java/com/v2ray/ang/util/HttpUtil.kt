@@ -263,6 +263,9 @@ object HttpUtil {
 
     private val clientCache = java.util.concurrent.ConcurrentHashMap<String, OkHttpClient>()
 
+    /** Exposed for [com.v2ray.ang.util.HttpClientReuseTest] only (ME-11). */
+    internal fun cachedClientCount(): Int = clientCache.size
+
     private const val MAX_CACHED_CLIENTS = 8
 
     /**
@@ -271,7 +274,7 @@ object HttpUtil {
      * ME-11: building a client per request meant a new connection pool and TLS handshake for every
      * subscription/asset call, which is what a lossy Iranian mobile link punishes the most.
      */
-    private fun clientFor(
+    internal fun clientFor(
         timeout: Int,
         httpPort: Int,
         proxyUsername: String?,
