@@ -564,4 +564,13 @@
     <string name="title_connection_settings">Connection stability</string>
     <string name="title_vless_allow_udp443">Allow UDP/443 (QUIC)</string>
     <string name="summary_vless_allow_udp443">Adds the xtls-rprx-vision-udp443 flow so HTTP/3 (Instagram, Meta) works. The server must support it.</string>
+    <string name="backup_passphrase_title">Backup passphrase</string>
+    <string name="backup_passphrase_message">Optional. With a passphrase the backup file is encrypted (AES-GCM). Leave it empty to write a readable file that contains your server credentials.</string>
+    <string name="backup_passphrase_required">This backup is encrypted. Enter its passphrase.</string>
+    <string name="backup_passphrase_wrong">Wrong passphrase. Nothing was changed.</string>
+    <string name="backup_legacy_title">Legacy backup</string>
+    <string name="backup_legacy_message">This zip is a device-bound MMKV dump from an older version. Its secrets can only be decrypted on the device that created it. Restore anyway?</string>
+    <string name="backup_restore_summary">Restored %1$d profiles and %2$d subscriptions</string>
+    <string name="backup_restore_unreadable">%1$d items could not be restored</string>
+    <string name="backup_restore_legacy_readable">%1$d profiles readable after the legacy restore</string>
 </resources>

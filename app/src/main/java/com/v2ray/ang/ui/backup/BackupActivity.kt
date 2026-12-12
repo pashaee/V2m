@@ -23,6 +23,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
@@ -56,9 +57,15 @@ enum class BackupLocation(@StringRes val labelRes: Int) {
     WebDav(R.string.backup_location_webdav)
 }
 
+/** What the passphrase dialog is currently collecting a passphrase for. */
+private enum class BackupAction { Backup, Restore }
+
 class BackupActivity : HelperBaseComponentActivity() {
 
     private val viewModel: BackupViewModel by viewModels()
+
+    /** Set when the zip turned out to be a device-bound legacy dump. */
+    private val legacyConfirmVisible = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -82,7 +89,14 @@ class BackupActivity : HelperBaseComponentActivity() {
                             SettingsManager.initApp(this@BackupActivity)
                         }
 
-                        else -> {}
+                        BackupViewModel.BackupViewModelEvent.NeedsPassphrase ->
+                            toastError(R.string.backup_passphrase_required)
+
+                        BackupViewModel.BackupViewModelEvent.WrongPassphrase ->
+                            toastError(R.string.backup_passphrase_wrong)
+
+                        BackupViewModel.BackupViewModelEvent.LegacyConfirm ->
+                            legacyConfirmVisible.value = true
                     }
                 }
             }
@@ -94,19 +108,29 @@ class BackupActivity : HelperBaseComponentActivity() {
         BackupScreen(
             isLoadingState = viewModel.isLoading,
             webDavConfigState = viewModel.webDavConfig,
-            onBackupOptionSelected = { location ->
+            legacyConfirmVisible = legacyConfirmVisible.value,
+            onBackupOptionSelected = { location, passphrase ->
                 when (location) {
-                    BackupLocation.Local -> backupViaLocal()
-                    BackupLocation.WebDav -> viewModel.backupViaWebDav(cacheDir, getString(R.string.app_name))
+                    BackupLocation.Local -> backupViaLocal(passphrase)
+                    BackupLocation.WebDav -> viewModel.backupViaWebDav(
+                        cacheDir,
+                        getString(R.string.app_name),
+                        passphrase
+                    )
                 }
             },
             onShareClick = { viewModel.shareBackup(cacheDir, getString(R.string.app_name)) },
-            onRestoreOptionSelected = { location ->
+            onRestoreOptionSelected = { location, passphrase ->
                 when (location) {
-                    BackupLocation.Local -> restoreViaLocal()
-                    BackupLocation.WebDav -> viewModel.restoreViaWebDav(cacheDir)
+                    BackupLocation.Local -> restoreViaLocal(passphrase)
+                    BackupLocation.WebDav -> viewModel.restoreViaWebDav(cacheDir, passphrase)
                 }
             },
+            onLegacyConfirm = {
+                legacyConfirmVisible.value = false
+                viewModel.confirmLegacyRestore(cacheDir)
+            },
+            onLegacyDismiss = { legacyConfirmVisible.value = false },
             onCleanupProfiles = viewModel::cleanupProfileStorage,
             onWebDavSave = { config -> viewModel.saveWebDavConfig(config) },
             onBackClick = { finish() }
@@ -146,7 +170,7 @@ class BackupActivity : HelperBaseComponentActivity() {
         }
     }
 
-    private fun backupViaLocal() {
+    private fun backupViaLocal(passphrase: String?) {
         val dateFormatted = SimpleDateFormat(
             "yyyy-MM-dd-HH-mm-ss",
             Locale.getDefault()
@@ -155,12 +179,12 @@ class BackupActivity : HelperBaseComponentActivity() {
 
         launchCreateDocument(defaultFileName) { uri ->
             if (uri != null) {
-                viewModel.prepareBackupForUri(cacheDir, getString(R.string.app_name), uri)
+                viewModel.prepareBackupForUri(cacheDir, getString(R.string.app_name), uri, passphrase)
             }
         }
     }
 
-    private fun restoreViaLocal() {
+    private fun restoreViaLocal(passphrase: String?) {
         launchFileChooser { uri ->
             if (uri == null) {
                 return@launchFileChooser
@@ -173,7 +197,7 @@ class BackupActivity : HelperBaseComponentActivity() {
                         input?.copyTo(fileOut)
                     }
                 }
-                viewModel.restoreConfiguration(cacheDir, targetFile)
+                viewModel.restoreConfiguration(cacheDir, targetFile, passphrase)
             } catch (e: Exception) {
                 LogUtil.e(AppConfig.TAG, "Error during file restore", e)
                 toastError(R.string.toast_failure)
@@ -186,9 +210,12 @@ class BackupActivity : HelperBaseComponentActivity() {
 fun BackupScreen(
     isLoadingState: StateFlow<Boolean>,
     webDavConfigState: StateFlow<WebDavConfig?>,
-    onBackupOptionSelected: (BackupLocation) -> Unit,
+    legacyConfirmVisible: Boolean,
+    onBackupOptionSelected: (BackupLocation, String?) -> Unit,
     onShareClick: () -> Unit,
-    onRestoreOptionSelected: (BackupLocation) -> Unit,
+    onRestoreOptionSelected: (BackupLocation, String?) -> Unit,
+    onLegacyConfirm: () -> Unit,
+    onLegacyDismiss: () -> Unit,
     onCleanupProfiles: () -> Unit,
     onWebDavSave: (WebDavConfig) -> Unit,
     onBackClick: () -> Unit
@@ -199,6 +226,7 @@ fun BackupScreen(
     var showRestoreDialog by remember { mutableStateOf(false) }
     var showCleanupDialog by remember { mutableStateOf(false) }
     var showWebDavDialog by remember { mutableStateOf(false) }
+    var pendingAction by remember { mutableStateOf<Pair<BackupAction, BackupLocation>?>(null) }
 
     val webDavSummary = currentWebDavConfig?.baseUrl
 
@@ -257,7 +285,7 @@ fun BackupScreen(
             optionText = { stringResource(it.labelRes) },
             onSelected = { location ->
                 showBackupDialog = false
-                onBackupOptionSelected(location)
+                pendingAction = BackupAction.Backup to location
             },
             onDismiss = { showBackupDialog = false }
         )
@@ -269,9 +297,29 @@ fun BackupScreen(
             optionText = { stringResource(it.labelRes) },
             onSelected = { location ->
                 showRestoreDialog = false
-                onRestoreOptionSelected(location)
+                pendingAction = BackupAction.Restore to location
             },
             onDismiss = { showRestoreDialog = false }
+        )
+    }
+    pendingAction?.let { (action, location) ->
+        BackupPassphraseDialog(
+            action = action,
+            onConfirm = { passphrase ->
+                pendingAction = null
+                when (action) {
+                    BackupAction.Backup -> onBackupOptionSelected(location, passphrase)
+                    BackupAction.Restore -> onRestoreOptionSelected(location, passphrase)
+                }
+            },
+            onDismiss = { pendingAction = null }
+        )
+    }
+    if (legacyConfirmVisible) {
+        DeleteConfirmDialog(
+            message = stringResource(R.string.backup_legacy_message),
+            onConfirm = onLegacyConfirm,
+            onDismiss = onLegacyDismiss
         )
     }
     if (showCleanupDialog) {
@@ -291,6 +339,35 @@ fun BackupScreen(
             onDismiss = { showWebDavDialog = false }
         )
     }
+}
+
+@Composable
+private fun BackupPassphraseDialog(
+    action: BackupAction,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var passphrase by remember { mutableStateOf("") }
+    val title = when (action) {
+        BackupAction.Backup -> stringResource(R.string.backup_passphrase_title)
+        BackupAction.Restore -> stringResource(R.string.backup_passphrase_required)
+    }
+
+    InputDialog(
+        title = title,
+        fields = listOf(
+            InputField(
+                label = stringResource(R.string.backup_passphrase_message),
+                value = passphrase,
+                visualTransformation = PasswordVisualTransformation()
+            )
+        ),
+        onFieldChange = { _, value -> passphrase = value },
+        confirmText = stringResource(R.string.action_ok),
+        dismissText = stringResource(R.string.action_cancel),
+        onConfirm = { onConfirm(passphrase.trim()) },
+        onDismiss = onDismiss
+    )
 }
 
 @Composable

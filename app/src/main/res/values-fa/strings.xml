@@ -549,4 +549,13 @@
     <string name="connection_test_empty_message">جزئیاتی در دسترس نیست</string>
     <string name="value_unknown">ناشناخته</string>
 
+    <string name="backup_passphrase_title">رمز عبور پشتیبان</string>
+    <string name="backup_passphrase_message">اختیاری. با رمز عبور، فایل پشتیبان رمزنگاری می‌شود (AES-GCM). اگر خالی بماند فایل خوانا و شامل اطلاعات ورود سرورها خواهد بود.</string>
+    <string name="backup_passphrase_required">این پشتیبان رمزنگاری شده است. رمز عبور آن را وارد کنید.</string>
+    <string name="backup_passphrase_wrong">رمز عبور اشتباه است. هیچ تغییری اعمال نشد.</string>
+    <string name="backup_legacy_title">پشتیبان قدیمی</string>
+    <string name="backup_legacy_message">این فایل یک نسخه قدیمی وابسته به دستگاه است و اطلاعات محرمانه آن فقط روی همان دستگاه قابل رمزگشایی است. با این حال بازیابی شود؟</string>
+    <string name="backup_restore_summary">%1$d پروفایل و %2$d اشتراک بازیابی شد</string>
+    <string name="backup_restore_unreadable">%1$d مورد قابل بازیابی نبود</string>
+    <string name="backup_restore_legacy_readable">%1$d پروفایل پس از بازیابی قدیمی خوانا بود</string>
 </resources>

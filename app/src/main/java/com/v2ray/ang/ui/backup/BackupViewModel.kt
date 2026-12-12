@@ -2,35 +2,44 @@ package com.v2ray.ang.ui.backup
 
 import android.app.Application
 import android.net.Uri
-import com.tencent.mmkv.MMKV
 import com.v2ray.ang.AppConfig
 import com.v2ray.ang.R
 import com.v2ray.ang.dto.entities.WebDavConfig
+import com.v2ray.ang.handler.BackupManager
 import com.v2ray.ang.handler.MmkvManager
-import com.v2ray.ang.handler.SettingsChangeManager
 import com.v2ray.ang.handler.WebDavManager
 import com.v2ray.ang.ui.base.BaseViewModel
 import com.v2ray.ang.ui.base.ViewModelEvent
 import com.v2ray.ang.util.LogUtil
-import com.v2ray.ang.util.ZipUtil
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Locale
 
 class BackupViewModel(application: Application) : BaseViewModel(application) {
 
     private val _webDavConfig = MutableStateFlow(MmkvManager.decodeWebDavConfig())
     val webDavConfig: StateFlow<WebDavConfig?> = _webDavConfig.asStateFlow()
 
+    /** Backup waiting for a passphrase or a legacy confirmation. */
+    private var pendingRestore: File? = null
+    private var pendingPassphrase: String? = null
+
     sealed interface BackupViewModelEvent : ViewModelEvent {
         data class ShareFile(val filePath: String) : BackupViewModelEvent
         data class ExportLocal(val cachePath: String, val targetUri: Uri) : BackupViewModelEvent
-        object RestoreSuccess : BackupViewModelEvent
+        data object RestoreSuccess : BackupViewModelEvent
+
+        /** Encrypted zip: ask for the passphrase, then call [retryRestoreWithPassphrase]. */
+        data object NeedsPassphrase : BackupViewModelEvent
+
+        /** The passphrase did not decrypt the zip. */
+        data object WrongPassphrase : BackupViewModelEvent
+
+        /** Device-bound legacy dump: call [confirmLegacyRestore] only after the user agrees. */
+        data object LegacyConfirm : BackupViewModelEvent
     }
 
     fun saveWebDavConfig(config: WebDavConfig) {
@@ -57,41 +66,116 @@ class BackupViewModel(application: Application) : BaseViewModel(application) {
         }
     }
 
-    fun shareBackup(cacheDir: File, appName: String) {
+    fun shareBackup(cacheDir: File, appName: String, passphrase: String? = null) {
         launchLoading {
-            val ret = backupConfigurationToCache(cacheDir, appName)
-            if (ret.first) {
-                _viewModelEvent.send(BackupViewModelEvent.ShareFile(ret.second))
-            } else {
-                toastError(R.string.toast_failure)
+            when (val result = withContext(Dispatchers.IO) {
+                BackupManager.export(cacheDir, appName, passphrase)
+            }) {
+                is BackupManager.ExportResult.Ok ->
+                    _viewModelEvent.send(BackupViewModelEvent.ShareFile(result.zipFile.absolutePath))
+
+                is BackupManager.ExportResult.Failed -> {
+                    LogUtil.e(AppConfig.TAG, "Backup failed: ${result.reason}")
+                    toastError(R.string.toast_failure)
+                }
             }
         }
     }
 
-    fun prepareBackupForUri(cacheDir: File, appName: String, targetUri: Uri) {
+    fun prepareBackupForUri(cacheDir: File, appName: String, targetUri: Uri, passphrase: String? = null) {
         launchLoading {
-            val ret = backupConfigurationToCache(cacheDir, appName)
-            if (ret.first) {
-                _viewModelEvent.send(BackupViewModelEvent.ExportLocal(ret.second, targetUri))
-            } else {
-                toastError(R.string.toast_failure)
+            when (val result = withContext(Dispatchers.IO) {
+                BackupManager.export(cacheDir, appName, passphrase)
+            }) {
+                is BackupManager.ExportResult.Ok ->
+                    _viewModelEvent.send(BackupViewModelEvent.ExportLocal(result.zipFile.absolutePath, targetUri))
+
+                is BackupManager.ExportResult.Failed -> {
+                    LogUtil.e(AppConfig.TAG, "Backup failed: ${result.reason}")
+                    toastError(R.string.toast_failure)
+                }
             }
         }
     }
 
-    fun restoreConfiguration(cacheDir: File, zipFile: File) {
+    fun restoreConfiguration(
+        cacheDir: File,
+        zipFile: File,
+        passphrase: String? = null,
+        allowLegacy: Boolean = false,
+    ) {
         launchLoading {
-            val success = performRestore(cacheDir, zipFile)
-            if (success) {
-                toastSuccess(R.string.toast_success)
+            pendingRestore = zipFile
+            pendingPassphrase = passphrase
+            handleImport(cacheDir, zipFile, passphrase, allowLegacy)
+        }
+    }
+
+    /** Re-attempts the pending restore with a passphrase the user just entered. */
+    fun retryRestoreWithPassphrase(cacheDir: File, passphrase: String) {
+        val zip = pendingRestore
+        if (zip == null) {
+            toastError(R.string.toast_failure)
+            return
+        }
+        restoreConfiguration(cacheDir, zip, passphrase, allowLegacy = false)
+    }
+
+    /** Restores the pending legacy (device-bound) dump after the user confirmed it. */
+    fun confirmLegacyRestore(cacheDir: File) {
+        val zip = pendingRestore
+        if (zip == null) {
+            toastError(R.string.toast_failure)
+            return
+        }
+        restoreConfiguration(cacheDir, zip, pendingPassphrase, allowLegacy = true)
+    }
+
+    private suspend fun handleImport(
+        cacheDir: File,
+        zipFile: File,
+        passphrase: String?,
+        allowLegacy: Boolean,
+    ) {
+        when (val result = withContext(Dispatchers.IO) {
+            BackupManager.import(zipFile, cacheDir, passphrase, allowLegacy)
+        }) {
+            BackupManager.ImportResult.NeedsPassphrase ->
+                _viewModelEvent.send(BackupViewModelEvent.NeedsPassphrase)
+
+            BackupManager.ImportResult.WrongPassphrase ->
+                _viewModelEvent.send(BackupViewModelEvent.WrongPassphrase)
+
+            BackupManager.ImportResult.LegacyRequiresConfirmation ->
+                _viewModelEvent.send(BackupViewModelEvent.LegacyConfirm)
+
+            is BackupManager.ImportResult.LegacyRestored -> {
+                pendingRestore = null
+                toastSuccess(getString(R.string.backup_restore_legacy_readable, result.readableProfiles))
+                if (result.readableProfiles > 0) {
+                    _viewModelEvent.send(BackupViewModelEvent.RestoreSuccess)
+                }
+            }
+
+            is BackupManager.ImportResult.Ok -> {
+                pendingRestore = null
+                toastSuccess(
+                    getString(R.string.backup_restore_summary, result.restored, result.subscriptions)
+                )
+                if (result.unreadable > 0) {
+                    toastError(getString(R.string.backup_restore_unreadable, result.unreadable))
+                }
                 _viewModelEvent.send(BackupViewModelEvent.RestoreSuccess)
-            } else {
+            }
+
+            is BackupManager.ImportResult.Failed -> {
+                LogUtil.e(AppConfig.TAG, "Restore failed: ${result.reason}")
                 toastError(R.string.toast_failure)
             }
         }
     }
 
-    fun backupViaWebDav(cacheDir: File, appName: String) {
+    fun backupViaWebDav(cacheDir: File, appName: String, passphrase: String? = null) {
         val config = _webDavConfig.value
         if (config == null || (config.baseUrl.isEmpty())) {
             toastError(R.string.title_webdav_config_setting_unknown)
@@ -101,13 +185,15 @@ class BackupViewModel(application: Application) : BaseViewModel(application) {
         launchLoading {
             var tempFile: File? = null
             try {
-                val ret = backupConfigurationToCache(cacheDir, appName)
-                if (!ret.first) {
+                val exported = withContext(Dispatchers.IO) {
+                    BackupManager.export(cacheDir, appName, passphrase)
+                }
+                if (exported !is BackupManager.ExportResult.Ok) {
                     toastError(R.string.toast_failure)
                     return@launchLoading
                 }
 
-                tempFile = File(ret.second)
+                tempFile = exported.zipFile
                 WebDavManager.init(config)
 
                 val ok = try {
@@ -131,7 +217,7 @@ class BackupViewModel(application: Application) : BaseViewModel(application) {
         }
     }
 
-    fun restoreViaWebDav(cacheDir: File) {
+    fun restoreViaWebDav(cacheDir: File, passphrase: String? = null, allowLegacy: Boolean = false) {
         val config = _webDavConfig.value
         if (config == null || (config.baseUrl.isEmpty())) {
             toastError(R.string.title_webdav_config_setting_unknown)
@@ -149,53 +235,13 @@ class BackupViewModel(application: Application) : BaseViewModel(application) {
                     return@launchLoading
                 }
 
-                if (performRestore(cacheDir, target)) {
-                    toastSuccess(R.string.toast_success)
-                    _viewModelEvent.send(BackupViewModelEvent.RestoreSuccess)
-                } else {
-                    toastError(R.string.toast_failure)
-                }
+                pendingRestore = target
+                pendingPassphrase = passphrase
+                handleImport(cacheDir, target, passphrase, allowLegacy)
             } catch (e: Exception) {
                 LogUtil.e(AppConfig.TAG, "WebDAV download error", e)
                 toastError(R.string.toast_failure)
-            } finally {
-                target?.delete()
             }
         }
-    }
-
-    private fun backupConfigurationToCache(cacheDir: File, appName: String): Pair<Boolean, String> {
-        val dateFormatted = SimpleDateFormat(
-            "yyyy-MM-dd-HH-mm-ss",
-            Locale.getDefault()
-        ).format(System.currentTimeMillis())
-        val folderName = "${appName}_$dateFormatted"
-        val backupDir = cacheDir.absolutePath + "/$folderName"
-        val outputZipFilePath = "${cacheDir.absolutePath}/$folderName.zip"
-
-        val count = MMKV.backupAllToDirectory(backupDir)
-        if (count <= 0) {
-            return Pair(false, "")
-        }
-
-        return if (ZipUtil.zipFromFolder(backupDir, outputZipFilePath)) {
-            Pair(true, outputZipFilePath)
-        } else {
-            Pair(false, "")
-        }
-    }
-
-    private fun performRestore(cacheDir: File, zipFile: File): Boolean {
-        val backupDir = cacheDir.absolutePath + "/${System.currentTimeMillis()}"
-
-        if (!ZipUtil.unzipToFolder(zipFile, backupDir)) {
-            return false
-        }
-
-        val count = MMKV.restoreAllFromDirectory(backupDir)
-        SettingsChangeManager.makeSetupGroupTab()
-        SettingsChangeManager.makeRestartService()
-
-        return count > 0
     }
 }
