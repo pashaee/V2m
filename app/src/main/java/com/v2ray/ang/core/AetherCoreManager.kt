@@ -1,6 +1,7 @@
 package com.v2ray.ang.core
 
 import android.content.Context
+import android.system.OsConstants
 import com.v2ray.ang.AppConfig
 import com.v2ray.ang.util.LogUtil
 import java.io.BufferedReader
@@ -50,6 +51,10 @@ object AetherCoreManager {
     @Volatile
     private var runningIdentity: String? = null
 
+    /** Path of the PID file written by [writePidRecord], so [deletePidRecord] works without a context. */
+    @Volatile
+    private var pidRecordPath: String? = null
+
     @Volatile
     private var logRelay: Thread? = null
 
@@ -84,6 +89,8 @@ object AetherCoreManager {
 
         // A different core is running: its listeners would clash with the new one's.
         stopLocked()
+        // Then get rid of a core left behind by a previous daemon (it keeps 1819/1820 open).
+        reapOrphans(context)
 
         val binary = executable(context)
         if (!isAvailable(context)) {
@@ -91,6 +98,15 @@ object AetherCoreManager {
                 TAG,
                 "Aether core is not bundled with this build (${binary.absolutePath} is missing); " +
                         "the profile cannot be started"
+            )
+            return false
+        }
+
+        if (isListening(core.socksPort)) {
+            LogUtil.e(
+                TAG,
+                "127.0.0.1:${core.socksPort} is still held by a process that is not this app's Aether core; " +
+                        "free the port (reboot the device) and try again"
             )
             return false
         }
@@ -112,6 +128,7 @@ object AetherCoreManager {
             val started = builder.start()
             process = started
             runningIdentity = core.identity()
+            writePidRecord(context, core, pidOf(started))
             relayLogs(started)
 
             if (!awaitListeners(started, core.socksPort)) {
@@ -140,6 +157,7 @@ object AetherCoreManager {
         process = null
         runningIdentity = null
         logRelay = null
+        deletePidRecord()
         if (current == null) return
 
         try {
@@ -209,5 +227,140 @@ object AetherCoreManager {
                 // The stream is closed on stop; nothing to report.
             }
         }
+    }
+
+    // ------------------------------------------------------------ orphan handling
+
+    private const val PID_FILE_NAME = "aether-core.pid"
+    private const val TERM_TIMEOUT_MS = 1_500L
+    private const val POLL_MS = 50L
+
+    private fun pidFile(context: Context): File =
+        File(context.applicationContext.filesDir, PID_FILE_NAME)
+
+    private fun writePidRecord(context: Context, core: AetherCore, pid: Int?) {
+        if (pid == null || pid <= 0) {
+            // Android does not always expose the child PID; the /proc scan below still reaps it.
+            LogUtil.d(TAG, "Aether PID is not observable on this platform; relying on the /proc scan")
+            return
+        }
+        try {
+            val record = AetherProcessRegistry.Record(
+                pid = pid,
+                argvHash = AetherProcessRegistry.argvHash(core.arguments),
+                startedAt = System.currentTimeMillis(),
+            )
+            pidFile(context).writeText(AetherProcessRegistry.encode(record))
+            pidRecordPath = pidFile(context).absolutePath
+        } catch (e: Exception) {
+            LogUtil.w(TAG, "Failed to persist the Aether PID file", e)
+        }
+    }
+
+    private fun deletePidRecord() {
+        try {
+            // The path is derived from the last start; without a context we only have the cached file.
+            pidRecordPath?.let { File(it).delete() }
+            pidRecordPath = null
+        } catch (e: Exception) {
+            LogUtil.w(TAG, "Failed to delete the Aether PID file", e)
+        }
+    }
+
+    /**
+     * Kills a core left behind by a previous daemon.
+     *
+     * The PID file is only trusted when the command line at that PID still belongs to `libaether.so`
+     * *and* the argument hash matches (PIDs are reused). A `/proc` scan of the same UID covers the case
+     * where the PID file was lost but the process is still holding the loopback ports.
+     */
+    private fun reapOrphans(context: Context) {
+        val file = pidFile(context)
+        val record = AetherProcessRegistry.decode(runCatching { file.readText() }.getOrNull())
+        if (record != null) {
+            val cmdline = readCmdline(record.pid)
+            if (AetherProcessRegistry.isAetherCommandLine(cmdline) && sameUid(record.pid)) {
+                LogUtil.w(TAG, "Reaping the orphaned Aether core recorded in the PID file (pid=${record.pid})")
+                killPid(record.pid)
+            } else if (cmdline != null) {
+                LogUtil.w(TAG, "Ignoring stale Aether PID record ${record.pid}: the command line is not our core")
+            }
+            runCatching { file.delete() }
+        }
+
+        val livePid = process?.takeIf { it.isAlive }?.let(::pidOf)
+        scanAetherPids()
+            .filter { it != livePid }
+            .forEach { pid ->
+                LogUtil.w(TAG, "Reaping a same-UID Aether process that is not tracked (pid=$pid)")
+                killPid(pid)
+            }
+    }
+
+    /** Best-effort child PID: Android's libcore Process does not expose one, the JVM does. */
+    private fun pidOf(target: Process): Int? = try {
+        (Process::class.java.getMethod("pid").invoke(target) as? Long)?.toInt()
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun readCmdline(pid: Int): String? = try {
+        File("/proc/$pid/cmdline").readText().replace('\u0000', ' ').trim().ifEmpty { null }
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun sameUid(pid: Int): Boolean = try {
+        val uid = android.os.Process.myUid().toString()
+        File("/proc/$pid/status").readLines()
+            .firstOrNull { it.startsWith("Uid:") }
+            ?.split('\t', ' ')
+            ?.filter { it.isNotBlank() }
+            ?.getOrNull(1) == uid
+    } catch (e: Exception) {
+        false
+    }
+
+    private fun scanAetherPids(): List<Int> = try {
+        File("/proc").listFiles()
+            ?.mapNotNull { it.name.toIntOrNull() }
+            ?.filter { it > 0 && it != android.os.Process.myPid() }
+            ?.filter { pid ->
+                sameUid(pid) && AetherProcessRegistry.isAetherCommandLine(readCmdline(pid))
+            }
+            ?: emptyList()
+    } catch (e: Exception) {
+        emptyList()
+    }
+
+    private fun killPid(pid: Int) {
+        try {
+            android.os.Process.sendSignal(pid, OsConstants.SIGTERM)
+        } catch (e: Exception) {
+            LogUtil.w(TAG, "Failed to signal pid=$pid", e)
+        }
+        if (waitForExit(pid, TERM_TIMEOUT_MS)) return
+        try {
+            android.os.Process.sendSignal(pid, OsConstants.SIGKILL)
+        } catch (e: Exception) {
+            LogUtil.w(TAG, "Failed to kill pid=$pid", e)
+        }
+        if (!waitForExit(pid, TERM_TIMEOUT_MS)) {
+            LogUtil.e(TAG, "Aether process pid=$pid did not exit; the loopback port may stay busy")
+        }
+    }
+
+    private fun waitForExit(pid: Int, timeoutMs: Long): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (!File("/proc/$pid").exists()) return true
+            try {
+                Thread.sleep(POLL_MS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return !File("/proc/$pid").exists()
+            }
+        }
+        return !File("/proc/$pid").exists()
     }
 }
