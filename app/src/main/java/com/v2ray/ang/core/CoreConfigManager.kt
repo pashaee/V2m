@@ -1552,12 +1552,16 @@ object CoreConfigManager {
             MmkvManager.decodeSettingsString(AppConfig.PREF_ROUTING_DOMAIN_STRATEGY)
                 ?: "AsIs"
 
-        appendPreRules(v2rayConfig)
+        // Order matters: Telegram first (IP-based), then the user rulesets, then the forced QUIC block +
+        // IPv6 drop, and the catch-all last (elsewhere).
+        appendTelegramPreRules(v2rayConfig)
 
         val rulesetItems = MmkvManager.decodeRoutingRulesets()
         rulesetItems?.forEach { key ->
             appendRoutingUserRule(configContext, key, v2rayConfig, policyGroupBalancerTags)
         }
+
+        appendQuicAndIpv6Rules(configContext, v2rayConfig)
     }
 
     /**
@@ -1569,7 +1573,7 @@ object CoreConfigManager {
      *    keep working when the asset is replaced by a build without that category.
      * 2. The QUIC (UDP/443) policy: proxy (default), block (force TCP) or direct.
      */
-    private fun appendPreRules(v2rayConfig: V2rayConfig) {
+    private fun appendTelegramPreRules(v2rayConfig: V2rayConfig) {
         if (MmkvManager.decodeSettingsBool(AppConfig.PREF_TELEGRAM_ROUTING, true)) {
             // Two rules on purpose: a replaced geoip.dat without the TELEGRAM category must not be able to
             // take the explicit CIDR rule down with it (that would send Telegram back to a direct connection,
@@ -1587,25 +1591,35 @@ object CoreConfigManager {
                 )
             )
         }
+    }
 
-        when (MmkvManager.decodeSettingsString(AppConfig.PREF_QUIC_POLICY, "proxy")) {
-            "block" -> v2rayConfig.routing.rules.add(
-                V2rayConfig.RoutingBean.RulesBean(
-                    network = "udp",
-                    port = "443",
-                    outboundTag = AppConfig.TAG_BLOCKED,
-                )
+    /**
+     * The tail of the pre-rules: QUIC/UDP-443 and the IPv6 drop (PERF-06).
+     *
+     * Appended **after** the user rulesets on purpose: a user (or the Aether media carve-out in C5) rule for
+     * udp/443 must win over the forced CF block, which in turn must win over the final catch-all.
+     */
+    private fun appendQuicAndIpv6Rules(configContext: CoreConfigContext, v2rayConfig: V2rayConfig) {
+        val cloudflareProfile = configContext.resolvedOutbounds.any { resolved ->
+            TransportInvariantPolicy.isCloudflareProfile(
+                resolved.profile.network,
+                resolved.profile.security
             )
-
-            "direct" -> v2rayConfig.routing.rules.add(
-                V2rayConfig.RoutingBean.RulesBean(
-                    network = "udp",
-                    port = "443",
-                    outboundTag = AppConfig.TAG_DIRECT,
-                )
+        }
+        val userPolicy = MmkvManager.decodeSettingsString(AppConfig.PREF_QUIC_POLICY)
+        val action = QuicRoutingPolicy.actionFor(userPolicy, cloudflareProfile)
+        if (QuicRoutingPolicy.isExplicitOverride(userPolicy, cloudflareProfile)) {
+            LogUtil.w(
+                AppConfig.TAG,
+                "QUIC/UDP-443: the user override '$userPolicy' wins over the CF default (block)"
             )
-
-            else -> Unit
+        }
+        QuicRoutingPolicy.ruleFor(action)?.let { v2rayConfig.routing.rules.add(it) }
+        if (cloudflareProfile && action == QuicRoutingPolicy.Action.BLOCK) {
+            LogUtil.i(
+                AppConfig.TAG,
+                "QUIC/UDP-443: blocked for the CF profile; Instagram/Facebook fall back to TCP/TLS"
+            )
         }
 
         // IPv6 off: the interface still routes ::/0 into the tunnel (see VpnRoutePlan). Drop it here so the
