@@ -134,15 +134,14 @@ gradlew.bat assembleFdroidDebug assemblePlaystoreDebug testFdroidDebugUnitTest t
 ```
 
 **Result (2026-12-12, JDK from Android Studio jbr):** both flavours assemble; `197 tests completed, 1 failed` on each
-`CidrDualStackTest`, `CidrPrefixValidationTest`, `DnsHostsParseTest`, `SettingsValidationTest`,
 flavour, the failure being `AppPickerViewModelTest` (LO-14). Phase-3 tests green: `CidrDualStackTest`,
 `CidrPrefixValidationTest`, `DnsHostsParseTest`, `SettingsValidationTest`, `DnsResolverSaveValidationTest`,
 `HttpInboundPredicateTest`, `FakeDnsRangeTest`, `HevConfigProtectionTest`.
 Still to write: `ZipAtomicityTest`, `HttpClientReuseTest`, `SettingsFlagTest`, `SubscriptionFallbackTest`,
 `CapabilityVersionTest`, `ImportDedupeTest`, `MmkvRecoveryPolicyTest`, `DaemonLivenessTest`, `UidResolutionTest`.
 
-If the `BindException` persists on a machine that has it, `net stop winnat` (or rebooting to release the Windows
-excluded port ranges) restores Gradle's file-lock handler; nothing in the repository is affected.
+If the `BindException` reappears, kill the java daemons and wait ~8 s before the next build (a second daemon cannot
+bind while the first is shutting down); `net stop winnat` restores the port range on Windows.
 
 ## 5. Device checklist (none executed — no device attached)
 
