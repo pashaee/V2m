@@ -573,4 +573,5 @@
     <string name="backup_restore_summary">Restored %1$d profiles and %2$d subscriptions</string>
     <string name="backup_restore_unreadable">%1$d items could not be restored</string>
     <string name="backup_restore_legacy_readable">%1$d profiles readable after the legacy restore</string>
+    <string name="subscription_last_error">Last update failed: %1$s</string>
 </resources>

@@ -14,5 +14,11 @@ data class SubscriptionItem(
     var allowInsecureUrl: Boolean = false,
     var userAgent: String? = null,
     var requestHeaders: String? = null,
+    /** Last update failure, shown in the subscription list (device-local, never exported). */
+    var lastError: String? = null,
+    /** Timestamp of [lastError] (device-local, never exported). */
+    var lastFailureAt: Long = 0L,
+    /** Consecutive failures, used to cap the automatic retry loop (device-local, never exported). */
+    var consecutiveFailures: Int = 0,
 )
 

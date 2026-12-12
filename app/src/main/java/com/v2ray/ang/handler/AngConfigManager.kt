@@ -470,6 +470,34 @@ object AngConfigManager {
      * @return Subscription update result.
      */
     fun updateConfigViaSub(it: SubscriptionCache): SubscriptionUpdateResult {
+        val result = performUpdate(it)
+        recordUpdateOutcome(it, result)
+        return result
+    }
+
+    /**
+     * Persists the outcome used by the subscription list and by the retry cap.
+     *
+     * Only real attempts count: a disabled subscription or one that was skipped is not a failure.
+     */
+    private fun recordUpdateOutcome(cache: SubscriptionCache, result: SubscriptionUpdateResult) {
+        if (result.skipCount > 0) return
+        val item = cache.subscription
+        val succeeded = result.successCount > 0 && result.configCount > 0
+        if (succeeded) {
+            item.lastError = null
+            item.lastFailureAt = 0L
+            item.consecutiveFailures = 0
+        } else {
+            item.lastError = "failed"
+            item.lastFailureAt = System.currentTimeMillis()
+            item.consecutiveFailures += 1
+        }
+        runCatching { MmkvManager.encodeSubscription(cache.guid, item) }
+            .onFailure { LogUtil.w(AppConfig.TAG, "Failed to persist the subscription status", it) }
+    }
+
+    private fun performUpdate(it: SubscriptionCache): SubscriptionUpdateResult {
         try {
             // Check if disabled
             if (!it.subscription.enabled) {

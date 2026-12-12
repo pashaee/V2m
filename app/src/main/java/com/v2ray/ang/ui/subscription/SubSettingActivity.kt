@@ -216,6 +216,21 @@ fun SubSettingScreen(
                                         color = Color(0xFFB0B0B0)
                                     )
                                 }
+                                // A failed periodic update must be visible: the timestamp no longer moves on
+                                // failure, so without this the user would only notice when the nodes die.
+                                if (subCache.subscription.lastError != null) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = stringResource(
+                                            R.string.subscription_last_error,
+                                            Utils.formatTimestamp(subCache.subscription.lastFailureAt)
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFFE57373),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
 
                             Column(

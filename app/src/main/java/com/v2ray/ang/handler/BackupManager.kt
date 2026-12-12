@@ -156,7 +156,11 @@ object BackupManager {
         }
 
         val subscriptions = MmkvManager.decodeSubscriptions().map {
-            BackupSubscription(guid = it.guid, item = it.subscription)
+            // Update status is device-local: it must not overwrite the target device's view after a restore.
+            BackupSubscription(
+                guid = it.guid,
+                item = it.subscription.copy(lastError = null, lastFailureAt = 0L, consecutiveFailures = 0),
+            )
         }
 
         val assets = MmkvManager.decodeAssetUrls().map {

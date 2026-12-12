@@ -558,4 +558,5 @@
     <string name="backup_restore_summary">%1$d پروفایل و %2$d اشتراک بازیابی شد</string>
     <string name="backup_restore_unreadable">%1$d مورد قابل بازیابی نبود</string>
     <string name="backup_restore_legacy_readable">%1$d پروفایل پس از بازیابی قدیمی خوانا بود</string>
+    <string name="subscription_last_error">آخرین به‌روزرسانی ناموفق بود: %1$s</string>
 </resources>

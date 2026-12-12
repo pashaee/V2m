@@ -2,6 +2,7 @@ package com.v2ray.ang.handler
 
 import android.annotation.SuppressLint
 import android.content.Context
+import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -12,8 +13,6 @@ import androidx.work.multiprocess.RemoteWorkManager
 import androidx.work.workDataOf
 import com.v2ray.ang.AngApplication
 import com.v2ray.ang.AppConfig
-import com.v2ray.ang.dto.SubscriptionUpdateMessage
-import com.v2ray.ang.helper.MessageHelper
 import com.v2ray.ang.util.LogUtil
 import java.util.concurrent.TimeUnit
 
@@ -78,17 +77,6 @@ object SubscriptionUpdater {
             .cancelUniqueWork(taskName(subId))
     }
 
-    /**
-     * Update the last updated timestamp and reschedule the task.
-     * This is used to reset the periodic timer and prevent rapid rescheduling loops.
-     */
-    fun updateLastUpdatedAndReschedule(context: Context = AngApplication.application, subId: String) {
-        val subItem = MmkvManager.decodeSubscription(subId) ?: return
-        subItem.lastUpdated = System.currentTimeMillis()
-        MmkvManager.encodeSubscription(subId, subItem)
-        syncOne(context, subId)
-    }
-
     // -------------------------------------------------------------------------
     // Internal scheduling logic
     // -------------------------------------------------------------------------
@@ -114,7 +102,8 @@ object SubscriptionUpdater {
         }
 
         // --- تغییر اختصاصی شما: تنظیم ثابتِ زمانِ آپدیت روی ۲ ساعت (۱۲۰ دقیقه) ---
-        val intervalMinutes = 120L
+        // The per-subscription interval the user configured (bounded); no hard-coded 120 minutes.
+        val intervalMinutes = SubscriptionRetryPolicy.intervalMinutes(subItem.updateInterval)
 
         // Base initial delay on the last successful update time persisted in subscription.
         val lastUpdated = subItem.lastUpdated
@@ -139,6 +128,8 @@ object SubscriptionUpdater {
             )
             .setInputData(workDataOf(KEY_SUB_ID to subId))
             .setInitialDelay(initialDelayMillis, TimeUnit.MILLISECONDS)
+            // A blocked host must not be hammered: exponential retry, capped by SubscriptionRetryPolicy.
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, RETRY_BACKOFF_SECONDS, TimeUnit.SECONDS)
             .addTag(AppConfig.SUBSCRIPTION_UPDATE_TASK_NAME)
             .build()
 
@@ -160,28 +151,56 @@ object SubscriptionUpdater {
     // -------------------------------------------------------------------------
 
     private const val KEY_SUB_ID = "subId"
+    private const val RETRY_BACKOFF_SECONDS = 30L
 
+    /**
+     * Periodic updater.
+     *
+     * The worker performs the update itself so the outcome is known: `lastUpdated` is written only by a
+     * successful run (inside [AngConfigManager.updateConfigViaSub]) and a failure is retried with exponential
+     * backoff until [SubscriptionRetryPolicy.MAX_CONSECUTIVE_FAILURES], then deferred to the next interval.
+     */
     class UpdateTask(context: Context, params: WorkerParameters) :
         CoroutineWorker(context, params) {
 
         @SuppressLint("MissingPermission")
         override suspend fun doWork(): Result {
             val subId = inputData.getString(KEY_SUB_ID)
-            LogUtil.i(AppConfig.TAG, "SubscriptionUpdater update starting via Service: $subId")
-
             if (subId.isNullOrEmpty()) {
                 LogUtil.w(AppConfig.TAG, "SubscriptionUpdater: missing subId in worker input")
                 return Result.success()
             }
 
-            updateLastUpdatedAndReschedule(applicationContext, subId)
+            val cache = MmkvManager.decodeSubscriptions().firstOrNull { it.guid == subId }
+                ?: return Result.success()
+            if (!cache.subscription.enabled || cache.subscription.url.isEmpty()) {
+                return Result.success()
+            }
 
-            MessageHelper.sendMsg2SubscriptionService(
-                applicationContext,
-                SubscriptionUpdateMessage(AppConfig.MSG_SUB_UPDATE_START, true, listOf(subId))
-            )
+            LogUtil.i(AppConfig.TAG, "SubscriptionUpdater: updating ${cache.subscription.remarks}")
+            val result = AngConfigManager.updateConfigViaSub(cache)
+            val failedAttempts = MmkvManager.decodeSubscription(subId)?.consecutiveFailures ?: 0
 
-            return Result.success()
+            if (result.successCount > 0 && result.configCount > 0) {
+                // Success: lastUpdated was written by the update, so align the next run with it.
+                syncOne(applicationContext, subId)
+                return Result.success()
+            }
+
+            return if (SubscriptionRetryPolicy.shouldRetry(false, failedAttempts)) {
+                LogUtil.w(
+                    AppConfig.TAG,
+                    "SubscriptionUpdater: update failed ($failedAttempts/" +
+                            "${SubscriptionRetryPolicy.MAX_CONSECUTIVE_FAILURES}), retrying with backoff"
+                )
+                Result.retry()
+            } else {
+                LogUtil.w(
+                    AppConfig.TAG,
+                    "SubscriptionUpdater: update failed $failedAttempts times, waiting for the next interval"
+                )
+                Result.failure()
+            }
         }
     }
 }
