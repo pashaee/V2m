@@ -76,11 +76,21 @@ object SettingsManager {
     """.trimIndent()
 
     fun initApp(context: Context) {
-        ensureDefaultSettings()
-        //ensureDefaultSubscription()
-        initRoutingRulesets(context)
-        migrateServerListToSubscriptions()
-        migrateHysteria2PinSHA256()
+        // Runs in every process on every start, so the work itself must be idempotent: the marker (written
+        // under the storage lock) makes migrations run once per install, even when only the daemon starts
+        // (boot receiver / quick-settings tile with no UI process).
+        MmkvManager.runExclusive {
+            ensureDefaultSettings()
+            initRoutingRulesets(context)
+
+            val storedVersion = MmkvManager.decodeSettingsInt(MigrationState.KEY_MIGRATION_VERSION, 0)
+            if (MigrationState.needsMigration(storedVersion)) {
+                //ensureDefaultSubscription()
+                migrateServerListToSubscriptions()
+                migrateHysteria2PinSHA256()
+                MmkvManager.encodeSettings(MigrationState.KEY_MIGRATION_VERSION, MigrationState.CURRENT_VERSION)
+            }
+        }
     }
 
     private fun getDefaultV2mRulesets(): MutableList<RulesetItem>? {
@@ -92,11 +102,19 @@ object SettingsManager {
      * @param context The application context.
      */
     private fun initRoutingRulesets(context: Context) {
+        // Seed once per install. `isNullOrEmpty()` alone resurrected the defaults after the user deleted every
+        // rule, so the marker is authoritative; existing non-empty data is never overwritten.
+        val initialised = MmkvManager.decodeSettingsBool(MigrationState.KEY_RULESETS_INITIALISED)
+        if (!MigrationState.needsRulesetSeed(initialised)) return
+
         val exist = MmkvManager.decodeRoutingRulesets()
         if (exist.isNullOrEmpty()) {
             val rulesetList = getDefaultV2mRulesets() ?: getPresetRoutingRulesets(context)
-            MmkvManager.encodeRoutingRulesets(rulesetList)
+            if (rulesetList != null) {
+                MmkvManager.encodeRoutingRulesets(rulesetList)
+            }
         }
+        MmkvManager.encodeSettings(MigrationState.KEY_RULESETS_INITIALISED, true)
     }
 
     /**

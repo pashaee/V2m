@@ -113,6 +113,16 @@ object BackupManager {
 
     private val SET_KEYS = listOf(AppConfig.PREF_PER_APP_PROXY_SET)
 
+    /**
+     * True when [key] is part of the portable envelope.
+     *
+     * Everything else — device-local update status, the HI-09 migration markers, capability verdicts and the
+     * runtime timer keys — stays on the device, so a restore can never mark the target as already migrated or
+     * import another device's bookkeeping.
+     */
+    internal fun exportsSetting(key: String): Boolean =
+        key in STRING_KEYS || key in BOOLEAN_KEYS || key in SET_KEYS
+
     /** Builds the envelope and returns the zip to share/upload. */
     fun export(cacheDir: File, appName: String, passphrase: String?): ExportResult {
         val staging = File(cacheDir, "backup_${System.currentTimeMillis()}")

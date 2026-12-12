@@ -88,6 +88,14 @@ object MmkvManager {
         }
     }
 
+    /**
+     * Runs [block] under the cross-process storage lock.
+     *
+     * Used by the install-time migrations: they can be attempted by the UI process, the daemon and `:bg` at
+     * the same time, so the check-then-write must be serialised (HI-09).
+     */
+    internal fun <T> runExclusive(block: () -> T): T = withProfileIndexLock(block)
+
     private fun removeProfilePayloads(guids: Collection<String>) {
         if (guids.isEmpty()) return
         val keys = guids.toTypedArray()
