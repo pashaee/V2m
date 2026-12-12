@@ -1521,6 +1521,20 @@ object CoreConfigManager {
 
             else -> Unit
         }
+
+        // IPv6 off: the interface still routes ::/0 into the tunnel (see VpnRoutePlan). Drop it here so the
+        // core never tries to forward a family the user disabled - the drop is then visible in the core log.
+        if (MmkvManager.decodeSettingsBool(AppConfig.PREF_IPV6_ENABLED) != true &&
+            MmkvManager.decodeSettingsBool(AppConfig.PREF_BLOCK_IPV6_WHEN_DISABLED, true)
+        ) {
+            v2rayConfig.routing.rules.add(
+                V2rayConfig.RoutingBean.RulesBean(
+                    network = "tcp,udp",
+                    ip = arrayListOf("::/0"),
+                    outboundTag = AppConfig.TAG_BLOCKED,
+                )
+            )
+        }
     }
 
     /**

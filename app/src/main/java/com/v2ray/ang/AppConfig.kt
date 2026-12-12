@@ -211,6 +211,12 @@ object AppConfig {
     /** Settings key holding that token (created on first use, never exported/logged). */
     const val PREF_TASKER_TOKEN = "pref_tasker_token"
 
+    /**
+     * When IPv6 is disabled the tunnel still captures `::/0` (anti-leak). This switch additionally emits an
+     * explicit `block` rule for IPv6 so the drop is visible in the core log; default on, no UI yet.
+     */
+    const val PREF_BLOCK_IPV6_WHEN_DISABLED = "pref_block_ipv6_when_disabled"
+
     /** Tags for different proxy modes. */
     const val TAG_PROXY = "proxy"
     const val TAG_DIRECT = "direct"

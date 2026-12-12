@@ -18,6 +18,7 @@ import com.v2ray.ang.R
 import com.v2ray.ang.contracts.ServiceControl
 import com.v2ray.ang.contracts.Tun2SocksControl
 import com.v2ray.ang.core.CoreServiceManager
+import com.v2ray.ang.core.VpnRoutePlan
 import com.v2ray.ang.handler.AppLocaleManager
 import com.v2ray.ang.handler.MmkvManager
 import com.v2ray.ang.handler.NotificationManager
@@ -249,34 +250,28 @@ class CoreVpnService : VpnService(), ServiceControl {
 
     /**
      * Configures IP addresses, routing rules, and DNS servers on the VPN Builder.
+     *
+     * IPv6 is always routed into the tunnel: when the user disabled IPv6 the route only exists so the
+     * core can drop the traffic (otherwise the family escapes through the underlying network).
      */
     private fun configureNetworkSettings(builder: Builder) {
         val vpnConfig = SettingsManager.getCurrentVpnInterfaceAddressConfig()
         val bypassLan = SettingsManager.routingRulesetsBypassLan()
+        val ipv6Enabled = MmkvManager.decodeSettingsBool(AppConfig.PREF_IPV6_ENABLED) == true
 
         builder.setMtu(SettingsManager.getVpnMtu())
         builder.addAddress(vpnConfig.ipv4Client, 30)
 
-        if (bypassLan) {
-            AppConfig.ROUTED_IP_LIST.forEach { cidr ->
-                val parts = cidr.split('/')
-                val prefix = parts.getOrNull(1)?.toIntOrNull()
-                if (parts.size == 2 && prefix != null) {
-                    builder.addRoute(parts[0], prefix)
-                }
-            }
-        } else {
-            builder.addRoute("0.0.0.0", 0)
+        if (ipv6Enabled) {
+            builder.addAddress(vpnConfig.ipv6Client, 126)
         }
 
-        if (MmkvManager.decodeSettingsBool(AppConfig.PREF_IPV6_ENABLED) == true) {
-            builder.addAddress(vpnConfig.ipv6Client, 126)
-            if (bypassLan) {
-                builder.addRoute("2000::", 3)
-                builder.addRoute("fc00::", 18)
-            } else {
-                builder.addRoute("::", 0)
-            }
+        VpnRoutePlan.routes(
+            ipv6Enabled = ipv6Enabled,
+            bypassLan = bypassLan,
+            routedIpList = AppConfig.ROUTED_IP_LIST,
+        ).forEach { route ->
+            addRouteSafely(builder, route, vpnConfig.ipv6Client)
         }
 
         val validDnsServers = SettingsManager.getVpnDnsServers()
@@ -291,6 +286,27 @@ class CoreVpnService : VpnService(), ServiceControl {
                 "VPN DNS '$configured' contains no IP address, falling back to $fallbackDns"
             )
             builder.addDnsServer(fallbackDns)
+        }
+    }
+
+    /**
+     * Adds one route, with the IPv6 fallback the platform sometimes needs: a few ROMs reject
+     * `addRoute("::", 0)` when the interface has no IPv6 address, so the address is installed and the
+     * route retried once (the core still drops the traffic when IPv6 is disabled).
+     */
+    private fun addRouteSafely(builder: Builder, route: VpnRoutePlan.Route, ipv6Client: String) {
+        try {
+            builder.addRoute(route.address, route.prefix)
+        } catch (e: Exception) {
+            if (!route.address.contains(':')) {
+                LogUtil.e(AppConfig.TAG, "StartCore-VPN: failed to add route $route", e)
+                return
+            }
+            LogUtil.w(AppConfig.TAG, "StartCore-VPN: IPv6 route rejected, adding the ULA address first", e)
+            runCatching { builder.addAddress(ipv6Client, 126) }
+                .onFailure { LogUtil.e(AppConfig.TAG, "StartCore-VPN: failed to add the IPv6 address", it) }
+            runCatching { builder.addRoute(route.address, route.prefix) }
+                .onFailure { LogUtil.e(AppConfig.TAG, "StartCore-VPN: failed to add route $route again", it) }
         }
     }
 
