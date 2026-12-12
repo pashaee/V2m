@@ -68,7 +68,7 @@ class UrlSchemeActivity : BaseComponentActivity() {
         if (uriString.isNullOrEmpty()) {
             return
         }
-        LogUtil.i(AppConfig.TAG, uriString)
+        LogUtil.i(AppConfig.TAG, LogUtil.redactUri(uriString))
 
         var decodedUrl = URLDecoder.decode(uriString, "UTF-8")
         val uri = Uri.parse(decodedUrl)
@@ -76,7 +76,7 @@ class UrlSchemeActivity : BaseComponentActivity() {
             if (uri.fragment.isNullOrEmpty() && !fragment.isNullOrEmpty()) {
                 decodedUrl += "#${fragment}"
             }
-            LogUtil.i(AppConfig.TAG, decodedUrl)
+            LogUtil.i(AppConfig.TAG, LogUtil.redactUri(decodedUrl))
             val groupId = MmkvManager.decodeSettingsString(AppConfig.CACHE_SUBSCRIPTION_ID, "")
             lifecycleScope.launch(Dispatchers.IO) {
                 // An external payload must never replace the group it lands in (that deleted the user's

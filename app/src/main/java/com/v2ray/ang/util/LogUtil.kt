@@ -3,6 +3,7 @@ package com.v2ray.ang.util
 import android.util.Log
 import com.v2ray.ang.AppConfig
 import com.v2ray.ang.handler.MmkvManager
+import java.security.MessageDigest
 import java.util.Locale
 
 object LogUtil {
@@ -88,5 +89,41 @@ object LogUtil {
     fun i(tag: String = AppConfig.TAG, message: String, throwable: Throwable) = log(Log.INFO, tag, message, throwable)
     fun w(tag: String = AppConfig.TAG, message: String, throwable: Throwable) = log(Log.WARN, tag, message, throwable)
     fun e(tag: String = AppConfig.TAG, message: String, throwable: Throwable) = log(Log.ERROR, tag, message, throwable)
-}
 
+    /**
+     * Renders a URI that may carry credentials as `scheme://host#<hash8>`.
+     *
+     * Share links (`vmess://<base64>`) have no usable host and their authority *is* the secret, so the
+     * authority is only printed when it looks like a host (see [isHostLike]); userinfo is always stripped.
+     * The short hash keeps two log lines comparable without exposing anything.
+     */
+    fun redactUri(raw: String?): String {
+        if (raw.isNullOrBlank()) return "<empty>"
+        val trimmed = raw.trim()
+        val scheme = trimmed.substringBefore("://", "").lowercase(Locale.US)
+        val rest = if (trimmed.contains("://")) trimmed.substringAfter("://") else trimmed
+        val authority = rest.substringBefore('/').substringBefore('?').substringBefore('#')
+        val host = authority.substringAfterLast('@')
+            .substringBefore('/')
+            .takeIf(::isHostLike)
+        val prefix = if (scheme.isEmpty()) "redacted" else "$scheme://"
+        return prefix + (host ?: "redacted") + "#" + shortHash(trimmed)
+    }
+
+    private fun shortHash(value: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+        return digest.take(4).joinToString("") { "%02x".format(Locale.US, it) }
+    }
+
+    /**
+     * Hostnames, IPv4 and bracketed IPv6 only.
+     *
+     * Requiring a dot or a colon is what keeps base64 share payloads (`vmess://...`) out: the base64
+     * alphabet contains neither, so a payload can never pass this check even when it is short.
+     */
+    private fun isHostLike(value: String): Boolean =
+        value.isNotEmpty() &&
+                value.length <= 64 &&
+                value.all { it.isLetterOrDigit() || it in ".-_:[]" } &&
+                (value.contains('.') || value.contains(':') || value == "localhost")
+}
