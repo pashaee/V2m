@@ -656,6 +656,14 @@ every later tune can be traced to an ID. Rule: no global default may change with
 | SEC-02 | Repository hygiene | **partially done**: history scan clean except SEC-01; GitHub secret-scanning/push-protection and repo visibility are owner actions | §10 of the perf report |
 | LO-14 | `AppPickerViewModelTest` fails on the studio JDK | **fixed** — baseline is now **0 failures** | byte-buddy experimental + self-attach in `testOptions` (`cf75bb0`) |
 
+**PERF-3c status (local, unpushed):** the pure layer for ME-15 (daemon liveness), ME-02 (content dedupe), ME-06
+(per-store recovery incl. tuning-cache reset), ME-03 (IPv6-safe subscription URL classifier), the C3 gates
+(apply gate / probe scheduler / watchdog) and the PERF-07 pin scope (per-network keys + handover
+invalidation) is implemented and tested; the 10a synthetic matrix (216 cells) is green. Their **UI/service
+wiring** is still pending, as are C2 routing rules, C4 ranking, C5 Aether offload/diagnostic and the 10b device
+matrix. Gate: 347 tests per flavour, 0 failures. Commits: `096d972` (docs), `8da2746` (ME policies),
+`135f411` (C3/PERF-07/10a). Nothing was pushed.
+
 Rollback: `PERF-01/02/03` = `534504a`, `04` = `39a25e5`, `05` = `8b7eff4`; each is revertible on its own.
 
 

@@ -8,12 +8,13 @@
 
 | Metric | Value | How |
 |---|---|---|
-| Unit tests (fdroid + playstore) | **298 tests per flavour, 0 failures** after LO-14 | `testFdroidDebugUnitTest` / `testPlaystoreDebugUnitTest` |
+| Unit tests (fdroid + playstore) | **347 tests per flavour, 0 failures** (PERF-3c added 49) | `testFdroidDebugUnitTest` / `testPlaystoreDebugUnitTest` |
 | Allowed-failure baseline | **0** (was 1: `AppPickerViewModelTest`) | LO-14 fix, commit `cf75bb0` |
 | Snapshot goldens | six shapes green; the only diff ever accepted is the 9-line `alpn` addition from PERF-03 | `CoreOutboundSnapshotTest` |
 | Native payload removed | 34.75 MB/ABI (arm64), 35.07 MB/ABI (v7a) — psiphon core + lyrebird | `app/libs` inventory, `a42a7ca` |
 | Debug APK, arm64 | 96.74 MB before **and** after the removal in this environment → **inconclusive**; release-build measurement pending | `app/build/outputs/apk/...` |
-| Device/lab validation | **not run** | no `adb`/device |
+| Synthetic matrix (10a) | **216/216 cells pass** (loss x RTT x MTU x UDP x DNS x handover) | `AdaptiveMatrixTest` |
+| Device/lab validation (10b) | **not run** | no `adb`/device |
 
 
 ## 1. Why a baseline instead of a "best setting"
@@ -100,7 +101,12 @@ Per cell, assert:
 5. no CF error class (1015/403/1020/521/522/524) increases versus the baseline run of the same cell;
 6. the hard-ban tests and the phase-1/2/3 regressions stay green.
 
-**Result column: every cell `not run` (no device).** Recorded as device-pending, not as "done".
+**10a result (synthetic, 2026-12-12):** all **216 cells pass**. For every cell the engine (a) converged within the
+budget (at most 40 probes over ~6.6 simulated hours), (b) never applied a (parameter,value) pair more than twice,
+(c) never retried a failing value inside its 6 h hold, (d) never touched a banned knob, and (e) kept the CF-error
+proxy flat. A frequent handover never produced more probes than a calm network of the same shape.
+
+**10b (real shaping / device): every cell `not run`** - recorded as device-pending, not as "done".
 
 ## 6. Field data (multi-region, over time)
 

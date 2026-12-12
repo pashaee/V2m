@@ -224,3 +224,35 @@ Per commit: `git revert 534504a` (back to pref-controlled fragment, unversioned 
 `git revert 8b7eff4` (tests + policy only). No migration needed: the only persisted additions are
 `pref_tuning_preset` and `net_tune_*` records.
 
+
+## 11. Phase PERF-3c — pure engine/gate layer + 10a matrix (local commits only)
+
+Gate: **347 tests per flavour, 0 failures** (was 298). Remote untouched (`origin/master` still `62c32a1`; local ahead by 3).
+
+| Commit | IDs | What |
+|---|---|---|
+| `096d972` | docs | engineering memory restored under `docs/` (12 files) |
+| `8da2746` | ME-15/02/06/03 | `DaemonLivenessPolicy`, `ImportDedupe`, `MmkvRecoveryPolicy`, `SubscriptionUrlClassifier` + 4 test classes |
+| `135f411` | C3/PERF-07/10a | `TuningApplyGate`, `ProbeScheduler`, `AdaptiveWatchdog`, `DnsPinScope`, `NativePayloadTest`, `AdaptiveMatrixTest` |
+
+### What the new layer enforces
+
+* **ME-15** — a missed probe is not death: `NONE` stays `TRANSITIONAL` until `PROBE_TIMEOUT_MS`, a reloading core is never reported dead, the re-probe backoff is bounded (1 s to 30 s), and probing stops only when the screen is hidden and the last state is healthy.
+* **ME-02** — imports match on a normalised content fingerprint (protocol/endpoint/transport/security/SNI/path plus a digest of the credential, never the credential), so a re-import updates the existing profile and keeps its legacy random GUID; new profiles get a deterministic `v2m-<24 hex>` id so per-network history survives.
+* **ME-06** — per-store recovery: profiles/subscriptions are discarded and surfaced (never written back), assets are rebuilt, settings recover, and the learned tuning cache is dropped with a reset to the conservative floor; `neverWriteTruncatedView` is a property of the action type and is asserted for every store x failure pair.
+* **ME-03** — `SubscriptionUrlClassifier` parses `scheme://[userinfo@]host[:port]` itself, so `http://[fd00::1]/sub` is valid while junk stays invalid; `isPrivateHost` flags only IP literals.
+* **C3 apply path** — `TuningApplyGate` refuses a value unless capability is proven, the request is not stale (generation), the user is not stopping, no handover is in flight, and 30 s passed since the last tuning reload; applying advances the generation so in-flight requests go stale.
+* **C3 scheduler** — `ProbeScheduler` blocks exploration on low battery, doze, screen-off, stop and handover, and every refusal is explainable for the diagnostic screen.
+* **C3 watchdog** — `AdaptiveWatchdog` demotes on start failures, a stall, a success-rate drop, a TTFB spike or a CF error spike; a healthy window only confirms, it never raises confidence.
+* **PERF-07 (pin half)** — `DnsPinScope` keys pins per network (`dns_pin_<net>_<hosthash>`), expires them after 24 h and invalidates all of them on a handover.
+* **10a** — `AdaptiveMatrixTest` runs the full 216-cell grid (loss x RTT x link-MTU x UDP x DNS x handover) through scheduler/policy and asserts bounded convergence, no oscillation, no retry inside the demote hold, budget compliance, no banned knob and a flat CF-error proxy.
+
+### Still pending
+
+* **C0.5 UI wiring:** ME-08 (port dialog), ME-18 (runtime banner); ME-15/02/06/03 have their policies and tests, but the Activities/repositories still call the old paths.
+* **C2 wiring** (Instagram/Telegram rules, fakeDNS per network), **C3 service wiring** (collector feeding the watchdog, apply through HI-02 prepare->swap), **C4**, **C5** (Aether offload, diagnostic UI, preset screen).
+* **10b** device matrix and the C-01..C-08 probes: no device, and `adb` is not on PATH.
+
+### Remote safety
+
+Every command in this phase was local: `status/add/commit/log/show/ls-tree/rev-parse/rev-list` plus build commands. `origin/master` was `62c32a1` at the start and is `62c32a1` now; nothing was pushed, fetched, pulled or rebased onto the remote. Upload is the owner step.
