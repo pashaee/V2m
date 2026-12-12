@@ -73,7 +73,7 @@ class CoreVpnService : VpnService(), ServiceControl {
     override fun onCreate() {
         super.onCreate()
         LogUtil.i(AppConfig.TAG, "StartCore-VPN: Service created")
-        CoreServiceManager.serviceControl = SoftReference(this)
+        CoreServiceManager.serviceControl = this
     }
 
     override fun onRevoke() {
@@ -90,7 +90,7 @@ class CoreVpnService : VpnService(), ServiceControl {
             closeVpnInterfaceSafely()
             NotificationManager.cancelNotification()
         }
-        if (CoreServiceManager.serviceControl?.get() === this) {
+        if (CoreServiceManager.serviceControl === this) {
             CoreServiceManager.serviceControl = null
         }
         super.onDestroy()
@@ -439,14 +439,23 @@ class CoreVpnService : VpnService(), ServiceControl {
                 LogUtil.w(AppConfig.TAG, "StartCore-VPN: Failed to stop LAN sharing", e)
             }
 
-            CoreServiceManager.stopCoreLoop()
+            val coreStopped = CoreServiceManager.stopCoreLoop()
 
             if (isForced) {
                 // stopSelf() before closing the interface avoids port-in-use issues on quick restarts
                 stopSelf()
             }
 
-            closeVpnInterfaceSafely()
+            if (coreStopped) {
+                closeVpnInterfaceSafely()
+            } else {
+                // The core is still alive: closing the descriptor would leave it reading a dead interface.
+                // Keeping it open surfaces the failure instead of blackholing traffic silently.
+                LogUtil.e(
+                    AppConfig.TAG,
+                    "StartCore-VPN: stop did not finish; keeping the TUN interface open"
+                )
+            }
         } finally {
             isStoppingLock.set(false)
         }

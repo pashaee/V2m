@@ -5,6 +5,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import com.v2ray.ang.AppConfig
+import com.v2ray.ang.core.ReloadBackoff
 import com.v2ray.ang.util.LogUtil
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -26,7 +27,8 @@ import kotlinx.coroutines.launch
 class NetworkMonitor(
     private val connectivity: ConnectivityManager,
     private val onUnderlyingNetworksChanged: (Array<Network>?) -> Unit,
-    private val onHandover: () -> Unit,
+    /** @return true when the handover was handled successfully (used to reset the backoff) */
+    private val onHandover: () -> Boolean,
 ) {
     private companion object {
         /** Wi-Fi handovers are usually clean; cellular tower changes are not. */
@@ -34,9 +36,6 @@ class NetworkMonitor(
 
         /** Iranian mobile networks change towers constantly; a short debounce would reload on every change. */
         const val HANDOVER_DEBOUNCE_CELLULAR_MS = 2_000L
-
-        const val RELOAD_BACKOFF_BASE_MS = 2_000L
-        const val RELOAD_BACKOFF_MAX_MS = 30_000L
     }
 
     private var upstream: Network? = null
@@ -124,12 +123,9 @@ class NetworkMonitor(
 
     private fun scheduleHandover(network: Network) {
         val debounceMs = if (upstreamIsCellular) HANDOVER_DEBOUNCE_CELLULAR_MS else HANDOVER_DEBOUNCE_WIFI_MS
-        // Exponential backoff keeps a flapping network from reloading the core in a tight loop.
-        val backoffMs = if (consecutiveReloads == 0 || consecutiveReloads > 5) {
-            0L
-        } else {
-            (RELOAD_BACKOFF_BASE_MS shl (consecutiveReloads - 1)).coerceAtMost(RELOAD_BACKOFF_MAX_MS)
-        }
+        // Exponential backoff keeps a flapping network from reloading the core in a tight loop. It is only
+        // reset by a reload that succeeded (see ReloadBackoff), never by an arbitrary attempt count.
+        val backoffMs = ReloadBackoff.delayMs(consecutiveReloads)
         LogUtil.i(
             AppConfig.TAG,
             "NetworkMonitor: Upstream is now $network (cellular=$upstreamIsCellular, " +
@@ -139,11 +135,12 @@ class NetworkMonitor(
         handoverJob = CoroutineScope(Dispatchers.IO).launch {
             try {
                 delay(debounceMs + backoffMs)
-                consecutiveReloads++
-                onHandover()
+                val handled = onHandover()
+                consecutiveReloads = if (handled) 0 else consecutiveReloads + 1
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                consecutiveReloads += 1
                 LogUtil.e(AppConfig.TAG, "NetworkMonitor: Failed to handle upstream change", e)
             }
         }

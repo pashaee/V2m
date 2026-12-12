@@ -16,6 +16,7 @@ import com.v2ray.ang.AppConfig
 import com.v2ray.ang.BuildConfig
 import com.v2ray.ang.contracts.IDialerService
 import com.v2ray.ang.contracts.ServiceControl
+import com.v2ray.ang.dto.ConfigResult
 import com.v2ray.ang.dto.ConnectionTestResult
 import com.v2ray.ang.dto.OutboundTrafficStat
 import com.v2ray.ang.dto.entities.ProfileItem
@@ -37,13 +38,13 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import libv2ray.CoreCallbackHandler
 import libv2ray.CoreController
 import libv2ray.ProcessFinder
-import java.lang.ref.SoftReference
 import java.net.InetSocketAddress
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
@@ -53,15 +54,20 @@ object CoreServiceManager {
     private const val KEY_START_TIME = "v2m_start_time"
     private const val KEY_START_ELAPSED = "v2m_start_elapsed"
     private const val KEY_START_BOOT_COUNT = "v2m_start_boot_count"
-    private const val STOP_WAIT_TIMEOUT_MS = 400L
 
     /** At most one retry per unproven knob (queryStrategy, then -udp443). */
     private const val MAX_CAPABILITY_FALLBACK_ATTEMPTS = 2
+
+    /** Bound for building a config during a handover reload (keeps the blackhole window short). */
+    private const val RELOAD_BUILD_TIMEOUT_MS = 3_000L
 
     private val coreController: CoreController = CoreNativeManager.newCoreController(CoreCallback())
     private val mMsgReceive = ReceiveMessageHandler()
     private val managerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val coreLock = ReentrantLock()
+
+    /** Explicit lifecycle + generation counter (see [LifecycleGate]). */
+    private val lifecycle = LifecycleGate()
 
     private val isReceiverRegistered = AtomicBoolean(false)
     private val isStopping = AtomicBoolean(false)
@@ -88,10 +94,20 @@ object CoreServiceManager {
     @Volatile
     private var currentVpnInterface: ParcelFileDescriptor? = null
 
-    var serviceControl: SoftReference<ServiceControl>? = null
+    private val serviceHandle = ServiceHandle<ServiceControl>()
+
+    /**
+     * Strong reference to the shell that owns the core (see [ServiceHandle]).
+     *
+     * A `SoftReference` here could be cleared by the GC while the service was perfectly alive, turning a
+     * running tunnel into "Service is null". Each `onDestroy` clears it when (and only when) it is the
+     * current instance.
+     */
+    var serviceControl: ServiceControl?
+        get() = serviceHandle.get()
         set(value) {
-            field = value
-            val service = value?.get()?.getService()
+            serviceHandle.set(value)
+            val service = value?.getService()
             CoreNativeManager.initCoreEnv(service)
             if (service != null && processFinder == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val finder = XrayProcessFinder(service.applicationContext)
@@ -99,6 +115,9 @@ object CoreServiceManager {
                 coreController.registerProcessFinder(finder)
             }
         }
+
+    /** Lifecycle state, exposed for diagnostics/tests. */
+    internal fun lifecycleState(): CoreLifecycleState = lifecycle.state
 
     /**
      * Checks if the V2Ray service is running.
@@ -120,19 +139,30 @@ object CoreServiceManager {
             return false
         }
 
+        if (!lifecycle.beginStart()) {
+            LogUtil.w(
+                AppConfig.TAG,
+                "StartCore-Manager: start ignored in state ${lifecycle.state} (running=${isRunning()})"
+            )
+            return false
+        }
+
         return coreLock.withLock {
             if (isRunning()) {
                 LogUtil.w(AppConfig.TAG, "StartCore-Manager: Core already running")
+                lifecycle.markRunning()
                 return@withLock false
             }
 
             isStopping.set(false)
             try {
                 doStartCoreLoop(service, vpnInterface)
+                lifecycle.markRunning()
                 true
             } catch (e: Exception) {
                 val message = e.message?.takeUnless { it.isBlank() } ?: e.javaClass.simpleName
                 LogUtil.e(AppConfig.TAG, "StartCore-Manager: $message", e)
+                lifecycle.markFailed()
                 cleanupFailedStart(service)
                 MessageHelper.sendMsg2UI(service, AppConfig.MSG_STATE_START_FAILURE, message)
                 false
@@ -149,7 +179,12 @@ object CoreServiceManager {
     }
 
     @Throws(Exception::class)
-    private fun launchCore(service: Service, vpnInterface: ParcelFileDescriptor?, isReload: Boolean = false) {
+    private fun launchCore(
+        service: Service,
+        vpnInterface: ParcelFileDescriptor?,
+        isReload: Boolean = false,
+        prebuilt: ConfigResult? = null,
+    ) {
         val guid = MmkvManager.getSelectServer() ?: error("No server selected")
         val config = MmkvManager.decodeServerConfig(guid) ?: error("Failed to decode server config")
 
@@ -181,7 +216,13 @@ object CoreServiceManager {
         // dials it, otherwise Xray starts against a closed port and the profile looks broken.
         ensureAetherCore(service, guid)
 
-        startLoopWithCapabilityFallback(service, guid, tunFd, attempt = 0)
+        if (prebuilt != null) {
+            // Handover reload: the config was built before the swap (see reloadCore) so the blackhole
+            // window is just stop + start.
+            startLoopWithCapabilityFallback(service, guid, tunFd, attempt = 0, initial = prebuilt)
+        } else {
+            startLoopWithCapabilityFallback(service, guid, tunFd, attempt = 0)
+        }
 
         stopBrowserDialerSafely()
         when (dialerMode) {
@@ -245,8 +286,9 @@ object CoreServiceManager {
         guid: String,
         tunFd: Int,
         attempt: Int,
+        initial: ConfigResult? = null,
     ) {
-        val result = CoreConfigManager.getV2rayConfig(service, guid)
+        val result = initial ?: CoreConfigManager.getV2rayConfig(service, guid)
         if (BuildConfig.DEBUG) {
             LogUtil.d(AppConfig.TAG, result.content)
         }
@@ -299,10 +341,16 @@ object CoreServiceManager {
 
     /**
      * Stops the V2Ray core service.
-     * Unregisters broadcast receivers, stops notifications, clears timer state, and shuts down plugins.
+     *
+     * The stop is *verified*: the native loop is asked to stop, then `isRunning()` is polled within a bounded
+     * budget. A fixed 400 ms wait (the previous behaviour) could tear the interface down while the core was
+     * still alive, which then made the next start fail with "core already running".
+     *
+     * @return true when the core is confirmed stopped
      */
     fun stopCoreLoop(): Boolean {
         isStopping.set(true)
+        lifecycle.beginStop()
         val service = getService()
 
         delayTestJob?.cancel()
@@ -319,8 +367,8 @@ object CoreServiceManager {
 
         clearConnectionTimerState()
 
+        var coreStopped = true
         if (isRunning()) {
-            val stopLatch = CountDownLatch(1)
             managerScope.launch {
                 try {
                     coreLock.withLock {
@@ -330,32 +378,41 @@ object CoreServiceManager {
                     }
                 } catch (e: Exception) {
                     LogUtil.e(AppConfig.TAG, "StartCore-Manager: Failed to stop V2Ray loop", e)
-                } finally {
-                    stopLatch.countDown()
                 }
             }
-            try {
-                stopLatch.await(STOP_WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            } catch (_: InterruptedException) {
-                Thread.currentThread().interrupt()
+            coreStopped = StopVerification.awaitStopped({ isRunning() })
+            if (!coreStopped) {
+                LogUtil.e(
+                    AppConfig.TAG,
+                    "StartCore-Manager: core still running after the stop budget; keeping the interface open " +
+                            "so the tunnel cannot blackhole silently"
+                )
             }
         }
 
-        CoreNativeManager.reconcileBrowserDialer("")
-        stopBrowserDialerSafely()
+        if (coreStopped) {
+            CoreNativeManager.reconcileBrowserDialer("")
+            stopBrowserDialerSafely()
 
-        // The Aether core outlives nothing: it is stopped with the Xray loop it feeds.
-        AetherCoreManager.stop()
+            // The Aether core outlives nothing: it is stopped with the Xray loop it feeds (and its PID file
+            // is removed there, see CR-06).
+            AetherCoreManager.stop()
+            lifecycle.markStopped()
+        } else {
+            lifecycle.markFailed()
+        }
 
         if (service != null) {
-            MessageHelper.sendMsg2UI(service, AppConfig.MSG_STATE_STOP_SUCCESS, "")
+            if (coreStopped) {
+                MessageHelper.sendMsg2UI(service, AppConfig.MSG_STATE_STOP_SUCCESS, "")
+            }
             unregisterReceiverSafely(service)
         } else {
             isReceiverRegistered.set(false)
         }
 
         NotificationManager.cancelNotification()
-        return true
+        return coreStopped
     }
 
     private fun cleanupFailedStart(service: Service) {
@@ -452,26 +509,51 @@ object CoreServiceManager {
             ?: return
         networkMonitor = NetworkMonitor(
             connectivity = connectivity,
-            onUnderlyingNetworksChanged = { networks -> serviceControl?.get()?.setUnderlyingNetworks(networks) },
+            onUnderlyingNetworksChanged = { networks -> serviceControl?.setUnderlyingNetworks(networks) },
             onHandover = { reloadCore() },
         ).also { it.register() }
     }
 
     /**
      * Restarts the core in place after the upstream network changed.
-     */
-    /**
-     * Restarts the core in place after the upstream network changed.
      *
-     * The whole reload is guarded by a watchdog: if the native stop hangs, [isReloading] must not stay stuck
-     * forever, otherwise every later handover is silently ignored.
+     * Prepare → swap: the config is built **outside** `coreLock` under a watchdog, so a blocked resolver
+     * cannot hold the tunnel down; only the short stop+start runs under the lock. A newer handover (or a
+     * user stop) bumps the generation, which supersedes the build instead of swapping a stale config.
      */
     private fun reloadCore(): Boolean {
         if (isReloading || isStopping.get()) return false
         val service = getService() ?: return false
 
+        val reloadGeneration = lifecycle.beginReload() ?: run {
+            LogUtil.d(
+                AppConfig.TAG,
+                "StartCore-Manager: reload skipped in state ${lifecycle.state} (running=${isRunning()})"
+            )
+            return false
+        }
+
+        val guid = MmkvManager.getSelectServer() ?: return lifecycle.completeReload(reloadGeneration, isRunning())
+
+        // 1) Build outside the lock, bounded: this is the part that used to hold the tunnel hostage while a
+        //    blocked resolver was timing out.
+        val prebuilt = buildConfigWithWatchdog(service, guid)
+        if (isStopping.get() || !lifecycle.isCurrent(reloadGeneration)) {
+            LogUtil.i(AppConfig.TAG, "StartCore-Manager: reload superseded by a newer request; keeping the core")
+            lifecycle.completeReload(reloadGeneration, isRunning())
+            return false
+        }
+        if (prebuilt == null) {
+            // The old core keeps running untouched: a failed build must not create a blackhole.
+            LogUtil.e(AppConfig.TAG, "StartCore-Manager: reload build failed/timed out; keeping the running core")
+            lifecycle.completeReload(reloadGeneration, isRunning())
+            MessageHelper.sendMsg2UI(service, AppConfig.MSG_STATE_START_FAILURE, "Config build timed out")
+            return false
+        }
+
+        // 2) Swap: short lock, verified stop, start with the prebuilt config.
         val reloaded = coreLock.withLock {
-            if (isReloading || isStopping.get() || !isRunning()) return@withLock false
+            if (isStopping.get() || !isRunning()) return@withLock false
 
             isReloading = true
             try {
@@ -479,10 +561,13 @@ object CoreServiceManager {
                 LogUtil.i(AppConfig.TAG, "StartCore-Manager: Core reload start...")
 
                 coreController.stopLoop()
-                if (isStopping.get()) {
+                if (!StopVerification.awaitStopped({ isRunning() })) {
+                    LogUtil.e(AppConfig.TAG, "StartCore-Manager: reload stop not confirmed; aborting the swap")
                     return@withLock false
                 }
-                launchCore(service, vpnInterface, isReload = true)
+                if (isStopping.get()) return@withLock false
+
+                launchCore(service, vpnInterface, isReload = true, prebuilt = prebuilt)
 
                 LogUtil.i(AppConfig.TAG, "StartCore-Manager: Core reload finished")
                 true
@@ -493,9 +578,8 @@ object CoreServiceManager {
                 stopBrowserDialerSafely()
                 MessageHelper.sendMsg2UI(service, AppConfig.MSG_STATE_START_FAILURE, message)
                 NotificationManager.cancelNotification()
-                // Tear down the VPN service so traffic is not stuck in a dead interface
                 managerScope.launch(Dispatchers.Main) {
-                    serviceControl?.get()?.stopService()
+                    serviceControl?.stopService()
                 }
                 false
             } finally {
@@ -503,11 +587,26 @@ object CoreServiceManager {
             }
         }
 
-        if (!reloaded && isReloading) {
-            // Defensive: never leave the flag set if the block above was interrupted.
-            isReloading = false
-        }
+        lifecycle.completeReload(reloadGeneration, reloaded)
         return reloaded
+    }
+
+    /**
+     * Builds the runtime config with a hard time bound.
+     *
+     * @return the built config, or null on failure/timeout (the caller keeps the running core)
+     */
+    private fun buildConfigWithWatchdog(service: Service, guid: String): ConfigResult? {
+        return try {
+            runBlocking {
+                withTimeoutOrNull(RELOAD_BUILD_TIMEOUT_MS) {
+                    withContext(Dispatchers.IO) { CoreConfigManager.getV2rayConfig(service, guid) }
+                }
+            }?.takeIf { it.status }
+        } catch (e: Exception) {
+            LogUtil.w(AppConfig.TAG, "StartCore-Manager: config build failed", e)
+            null
+        }
     }
 
     /**
@@ -599,7 +698,7 @@ object CoreServiceManager {
     }
 
     private fun getService(): Service? {
-        return serviceControl?.get()?.getService()
+        return serviceControl?.getService()
     }
 
     private class CoreCallback : CoreCallbackHandler {
@@ -660,7 +759,7 @@ object CoreServiceManager {
 
     private class ReceiveMessageHandler : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
-            val control = serviceControl?.get() ?: return
+            val control = serviceControl ?: return
             when (intent?.getIntExtra("key", 0)) {
                 AppConfig.MSG_REGISTER_CLIENT -> {
                     if (isRunning()) {
@@ -675,6 +774,8 @@ object CoreServiceManager {
 
                 AppConfig.MSG_STATE_STOP -> {
                     LogUtil.i(AppConfig.TAG, "StartCore-Manager: Stop service")
+                    // Bumps the generation: a queued restart sees this and does not start the tunnel again.
+                    lifecycle.beginStop()
                     control.stopService()
                 }
 
@@ -682,12 +783,22 @@ object CoreServiceManager {
                     LogUtil.i(AppConfig.TAG, "StartCore-Manager: Restart service")
                     if (isOrderedBroadcast) resultCode = Activity.RESULT_OK
 
+                    // Capture the generation *before* stopping: if the user presses stop (or another restart
+                    // arrives) while we wait, the queued start is cancelled instead of overriding the user.
+                    val restartGeneration = lifecycle.beginStop()
                     val appContext = control.getService().applicationContext
                     val pendingResult = goAsync()
                     managerScope.launch(Dispatchers.Default) {
                         try {
                             control.stopService()
                             delay(500L)
+                            if (!lifecycle.isRestartStillWanted(restartGeneration)) {
+                                LogUtil.i(
+                                    AppConfig.TAG,
+                                    "StartCore-Manager: restart cancelled by a newer request"
+                                )
+                                return@launch
+                            }
                             LauncherManager.startService(appContext)
                         } finally {
                             pendingResult.finish()
