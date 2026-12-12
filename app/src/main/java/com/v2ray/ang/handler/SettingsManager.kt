@@ -12,6 +12,7 @@ import com.v2ray.ang.AppConfig.GEOSITE_PRIVATE
 import com.v2ray.ang.AppConfig.TAG_DIRECT
 import com.v2ray.ang.AppConfig.VPN
 import com.v2ray.ang.core.InboundPolicy
+import com.v2ray.ang.core.TuningPolicy
 import com.v2ray.ang.core.SettingsValidation
 import com.v2ray.ang.dto.V2rayConfig
 import com.v2ray.ang.dto.entities.ProfileItem
@@ -468,6 +469,17 @@ object SettingsManager {
     /** The HTTP inbound only exists when the local proxy is enabled and its port differs from SOCKS. */
     fun isHttpInboundEnabled(): Boolean =
         InboundPolicy.isHttpInboundEnabled(isLocalProxyInboundEnabled(), getHttpPort(), getSocksPort())
+
+    /** Adaptive tuning preset (PERF P2); default is the conservative baseline + scheduled probes. */
+    fun getTuningPreset(): String =
+        MmkvManager.decodeSettingsString(AppConfig.PREF_TUNING_PRESET, TuningPolicy.PRESET_IRAN_AUTO)
+            ?: TuningPolicy.PRESET_IRAN_AUTO
+
+    /** The engine mode implied by the preset (internal: the mode type is a core implementation detail). */
+    internal fun getTuningMode(): TuningPolicy.Mode = TuningPolicy.modeOf(getTuningPreset())
+
+    /** False when the user pinned `conservative`/`manual`: nothing learned may be applied. */
+    internal fun isAdaptiveTuningEnabled(): Boolean = TuningPolicy.isAdaptive(getTuningMode())
 
     /** ME-16: a subscription may be fetched outside the tunnel only with this explicit opt-in. */
     fun isDirectSubscriptionFetchAllowed(): Boolean =

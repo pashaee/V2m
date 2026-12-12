@@ -82,6 +82,7 @@ object SettingsChangeManager {
         AppConfig.PREF_GRPC_IDLE_TIMEOUT,
         AppConfig.PREF_GRPC_HEALTH_TIMEOUT,
         AppConfig.PREF_LEGACY_CUSTOM_VLESS,
+        AppConfig.PREF_TUNING_PRESET,
     )
 
     /**

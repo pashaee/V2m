@@ -41,6 +41,8 @@ object BackupManager {
     // (start time, active ports) and core capability verdicts are deliberately excluded.
     private val STRING_KEYS = listOf(
         AppConfig.PREF_MODE,
+        // PERF P2: the user-chosen tuning preset travels; learned per-network records (net_tune_*) do not.
+        AppConfig.PREF_TUNING_PRESET,
         AppConfig.PREF_VPN_DNS,
         AppConfig.PREF_REMOTE_DNS,
         AppConfig.PREF_DOMESTIC_DNS,
@@ -93,6 +95,8 @@ object BackupManager {
         AppConfig.PREF_APPEND_HTTP_PROXY,
         AppConfig.PREF_VPN_BYPASS_LAN,
         AppConfig.PREF_MUX_ENABLED,
+        // ME-16: the explicit direct-fetch opt-in is a user choice, so it travels with the backup.
+        AppConfig.PREF_ALLOW_DIRECT_SUBSCRIPTION,
         AppConfig.PREF_FRAGMENT_ENABLED,
         AppConfig.PREF_FRAGMENT_UDP_NOISE,
         AppConfig.PREF_LOCAL_DNS_ENABLED,

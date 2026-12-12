@@ -217,6 +217,9 @@ object AppConfig {
      */
     const val PREF_BLOCK_IPV6_WHEN_DISABLED = "pref_block_ipv6_when_disabled"
 
+    /** Adaptive tuning preset: `iran-mobile-auto` (default), `conservative`, `aggressive` or `manual`. */
+    const val PREF_TUNING_PRESET = "pref_tuning_preset"
+
     /** Allows the periodic subscription updater to fall back to a direct (outside the tunnel) fetch. */
     const val PREF_ALLOW_DIRECT_SUBSCRIPTION = "pref_allow_direct_subscription"
 
