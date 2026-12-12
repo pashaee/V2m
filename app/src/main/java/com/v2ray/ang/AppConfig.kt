@@ -217,6 +217,9 @@ object AppConfig {
      */
     const val PREF_BLOCK_IPV6_WHEN_DISABLED = "pref_block_ipv6_when_disabled"
 
+    /** Allows the periodic subscription updater to fall back to a direct (outside the tunnel) fetch. */
+    const val PREF_ALLOW_DIRECT_SUBSCRIPTION = "pref_allow_direct_subscription"
+
     /** Tags for different proxy modes. */
     const val TAG_PROXY = "proxy"
     const val TAG_DIRECT = "direct"
@@ -333,7 +336,14 @@ object AppConfig {
     const val ROOT_ROUTE_TABLE = 2024
     const val ROOT_RULE_PRIORITY = 1000
     const val ROOT_TUN_NAME = "utun7788"
-    const val ROOT_TUN_ADDR_V4 = "198.18.0.1/15"
+    /**
+     * Fake-DNS pool we emit explicitly. Narrowed from the core default 198.18.0.0/15 to a /16 so it stops
+     * overlapping the root-mode TUN subnet (198.19.0.0/16); see ME-05.
+     */
+    const val FAKEDNS_POOL = "198.18.0.0/16"
+
+    // Keep the root TUN subnet disjoint from the fake-DNS pool above.
+    const val ROOT_TUN_ADDR_V4 = "198.19.0.1/30"
     const val ROOT_TUN_ADDR_V6 = "fdfe:dcba:9876::1/64"
 
     // hev-socks5-tunnel run as a standalone root binary (reuses the same project already

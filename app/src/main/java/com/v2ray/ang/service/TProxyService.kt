@@ -7,6 +7,7 @@ import com.v2ray.ang.contracts.Tun2SocksControl
 import com.v2ray.ang.handler.MmkvManager
 import com.v2ray.ang.handler.SettingsManager
 import com.v2ray.ang.util.LogUtil
+import com.v2ray.ang.util.SecureFilePolicy
 import java.io.File
 
 /**
@@ -19,6 +20,8 @@ class TProxyService(
     private val restartCallback: () -> Unit
 ) : Tun2SocksControl {
     companion object {
+        /** ME-12: the hev config carries SOCKS credentials and must not outlive the tunnel. */
+        private const val HEV_CONFIG_NAME = "hev-socks5-tunnel.yaml"
         @JvmStatic
         @Suppress("FunctionName")
         private external fun TProxyStartService(configPath: String, fd: Int): Boolean
@@ -55,6 +58,7 @@ class TProxyService(
 
         try {
 //            LogUtil.i(AppConfig.TAG, "TProxyStartService...")
+            SecureFilePolicy.restrictToOwner(configFile)
             TProxyStartService(configFile.absolutePath, vpnInterface.fd)
         } catch (e: Exception) {
             LogUtil.e(AppConfig.TAG, "HevSocks5Tunnel exception: ${e.message}")
@@ -108,6 +112,7 @@ class TProxyService(
         try {
             LogUtil.i(AppConfig.TAG, "TProxyStopService...")
             TProxyStopService()
+            SecureFilePolicy.deleteQuietly(File(context.filesDir, HEV_CONFIG_NAME))
         } catch (e: Exception) {
             LogUtil.e(AppConfig.TAG, "Failed to stop hev-socks5-tunnel", e)
         }

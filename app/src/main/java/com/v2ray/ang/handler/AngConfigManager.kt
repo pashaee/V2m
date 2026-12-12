@@ -544,7 +544,10 @@ object AngConfigManager {
                 LogUtil.e(AppConfig.ANG_PACKAGE, "Update subscription: proxy not ready or other error", e)
                 ""
             }
-            if (configText.isEmpty()) {
+            // ME-16: a direct (outside the tunnel) subscription fetch exposes the URL/token to the ISP path
+            // and is usually blocked anyway; it is opt-in now.
+            if (configText.isEmpty() && SettingsManager.isDirectSubscriptionFetchAllowed()) {
+                LogUtil.i(AppConfig.TAG, "Subscription update: local proxy unavailable, falling back to a direct fetch")
                 configText = try {
                     HttpUtil.getUrlContentWithUserAgent(
                         UrlContentRequest(

@@ -44,25 +44,31 @@ object ZipUtil {
                 return false
             }
 
-            val zos = ZipOutputStream(FileOutputStream(outputZipFilePath))
-
-            filesToCompress.forEach { file ->
-                val ze = ZipEntry(File(file).name)
-                zos.putNextEntry(ze)
-                val inputStream = FileInputStream(file)
-                while (true) {
-                    val len = inputStream.read(buffer)
-                    if (len <= 0) break
-                    zos.write(buffer, 0, len)
+            // Write to a temp file and rename on success: a failed backup must never leave a partial zip
+            // behind (ME-10), and every entry is closed as soon as it is written.
+            val target = File(outputZipFilePath)
+            val temp = File(outputZipFilePath + ".tmp")
+            temp.delete()
+            ZipOutputStream(FileOutputStream(temp)).use { zos ->
+                filesToCompress.forEach { file ->
+                    zos.putNextEntry(ZipEntry(File(file).name))
+                    FileInputStream(file).use { inputStream ->
+                        while (true) {
+                            val len = inputStream.read(buffer)
+                            if (len <= 0) break
+                            zos.write(buffer, 0, len)
+                        }
+                    }
+                    zos.closeEntry()
                 }
-
-                inputStream.close()
             }
-
-            zos.closeEntry()
-            zos.close()
+            if (!temp.renameTo(target)) {
+                temp.copyTo(target, overwrite = true)
+                temp.delete()
+            }
         } catch (e: Exception) {
             LogUtil.e(AppConfig.TAG, "Failed to zip folder", e)
+            runCatching { File(outputZipFilePath + ".tmp").delete() }
             return false
         }
         return true

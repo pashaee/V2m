@@ -153,7 +153,7 @@ object HttpUtil {
      */
     fun getUrlContent(request: UrlContentRequest): String? {
         val url = request.url ?: return null
-        val client = buildOkHttpClient(request.timeout, request.httpPort, request.proxyUsername, request.proxyPassword, followRedirects = true)
+        val client = clientFor(request.timeout, request.httpPort, request.proxyUsername, request.proxyPassword, followRedirects = true)
         val requestBuilder = Request.Builder()
             .url(url)
             .get()
@@ -192,7 +192,7 @@ object HttpUtil {
 
         while (redirects++ < maxRedirects) {
             if (currentUrl == null) continue
-            val client = buildOkHttpClient(request.timeout, request.httpPort, request.proxyUsername, request.proxyPassword, followRedirects = false)
+            val client = clientFor(request.timeout, request.httpPort, request.proxyUsername, request.proxyPassword, followRedirects = false)
             val finalUserAgent = if (request.userAgent.isNullOrBlank()) {
                 "v2rayNG/${BuildConfig.VERSION_NAME}"
             } else {
@@ -261,6 +261,33 @@ object HttpUtil {
         }
     }
 
+    private val clientCache = java.util.concurrent.ConcurrentHashMap<String, OkHttpClient>()
+
+    private const val MAX_CACHED_CLIENTS = 8
+
+    /**
+     * One client per (timeout, proxy, auth, redirects) tuple.
+     *
+     * ME-11: building a client per request meant a new connection pool and TLS handshake for every
+     * subscription/asset call, which is what a lossy Iranian mobile link punishes the most.
+     */
+    private fun clientFor(
+        timeout: Int,
+        httpPort: Int,
+        proxyUsername: String?,
+        proxyPassword: String?,
+        followRedirects: Boolean,
+    ): OkHttpClient {
+        if (clientCache.size > MAX_CACHED_CLIENTS) {
+            // A proxy/credential change leaves stale entries behind; rebuilding is cheap.
+            clientCache.clear()
+        }
+        val key = "$timeout|$httpPort|$proxyUsername|$proxyPassword|$followRedirects"
+        return clientCache.getOrPut(key) {
+            buildOkHttpClient(timeout, httpPort, proxyUsername, proxyPassword, followRedirects)
+        }
+    }
+
     private fun buildOkHttpClient(
         timeout: Int,
         httpPort: Int,
@@ -316,7 +343,7 @@ object HttpUtil {
         targetFile: File
     ): Boolean {
         val url = request.url ?: return false
-        val client = buildOkHttpClient(request.timeout, request.httpPort, request.proxyUsername, request.proxyPassword, followRedirects = true)
+        val client = clientFor(request.timeout, request.httpPort, request.proxyUsername, request.proxyPassword, followRedirects = true)
         val requestBuilder = Request.Builder()
             .url(url)
             .get()

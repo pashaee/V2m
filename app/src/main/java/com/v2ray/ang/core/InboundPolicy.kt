@@ -27,4 +27,22 @@ internal object InboundPolicy {
 
     /** The HTTP inbound only feeds the platform proxy, so it is always loopback. */
     fun httpListen(): String = LOOPBACK
+
+    /**
+     * Whether the local proxy inbound (socks/http) has to exist for the current run mode (ME-09).
+     *
+     * Single predicate so the config builder (which emits the inbounds) and `CoreVpnService` (which advertises
+     * the platform HTTP proxy) can never disagree.
+     */
+    fun isLocalProxyRequired(
+        vpnMode: Boolean,
+        hevTunnel: Boolean,
+        rootMode: Boolean,
+        rootLanSharing: Boolean,
+        localProxyPref: Boolean,
+    ): Boolean = (vpnMode && hevTunnel) || rootMode || rootLanSharing || localProxyPref
+
+    /** The HTTP inbound exists only when the local proxy is on and its port differs from SOCKS. */
+    fun isHttpInboundEnabled(localProxyEnabled: Boolean, httpPort: Int, socksPort: Int): Boolean =
+        localProxyEnabled && httpPort != socksPort
 }

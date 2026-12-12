@@ -98,6 +98,8 @@ object SettingsChangeManager {
 
     fun makeRestartService() {
         restartService.set(true)
+        // ME-14: survive a process death while the settings screen is open.
+        persistFlag(KEY_PENDING_RESTART, true)
     }
 
     /**
@@ -105,10 +107,11 @@ object SettingsChangeManager {
      * @return true if a restart was requested, false otherwise.
      */
     fun consumeRestartService(): Boolean =
-        restartService.compareAndSet(true, false)
+        restartService.compareAndSet(true, false) || consumePersistedFlag(KEY_PENDING_RESTART)
 
     fun makeSetupGroupTab() {
         setupGroupTab.set(true)
+        persistFlag(KEY_PENDING_SETUP_TAB, true)
     }
 
     /**
@@ -116,5 +119,25 @@ object SettingsChangeManager {
      * @return true if UI refresh was requested, false otherwise.
      */
     fun consumeSetupGroupTab(): Boolean =
-        setupGroupTab.compareAndSet(true, false)
+        setupGroupTab.compareAndSet(true, false) || consumePersistedFlag(KEY_PENDING_SETUP_TAB)
+
+    /**
+     * Persists a pending flag (ME-14).
+     *
+     * The in-memory `AtomicBoolean` alone was lost when the UI process died while the user was in the settings
+     * screen, so the runtime change was never applied. The key is bookkeeping and is not exported.
+     */
+    private fun persistFlag(key: String, value: Boolean) {
+        runCatching { MmkvManager.encodeSettings(key, value) }
+    }
+
+    private fun consumePersistedFlag(key: String): Boolean {
+        val pending = runCatching { MmkvManager.decodeSettingsBool(key) }.getOrDefault(false)
+        if (!pending) return false
+        persistFlag(key, false)
+        return true
+    }
+
+    private const val KEY_PENDING_RESTART = "pending_restart_service"
+    private const val KEY_PENDING_SETUP_TAB = "pending_setup_group_tab"
 }

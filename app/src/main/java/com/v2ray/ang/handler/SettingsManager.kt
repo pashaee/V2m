@@ -11,6 +11,7 @@ import com.v2ray.ang.AppConfig.GEOIP_PRIVATE
 import com.v2ray.ang.AppConfig.GEOSITE_PRIVATE
 import com.v2ray.ang.AppConfig.TAG_DIRECT
 import com.v2ray.ang.AppConfig.VPN
+import com.v2ray.ang.core.InboundPolicy
 import com.v2ray.ang.core.SettingsValidation
 import com.v2ray.ang.dto.V2rayConfig
 import com.v2ray.ang.dto.entities.ProfileItem
@@ -449,6 +450,28 @@ object SettingsManager {
         val vpnDns = MmkvManager.decodeSettingsString(AppConfig.PREF_VPN_DNS) ?: AppConfig.DNS_VPN
         return vpnDns.split(",").filter { Utils.isPureIpAddress(it) }
     }
+
+    /**
+     * True when the local proxy inbound (socks/http) is required by the current run mode or preference.
+     *
+     * Single predicate for both consumers: the config builder decides whether to emit the inbounds and
+     * `CoreVpnService` decides whether to advertise the platform HTTP proxy (ME-09).
+     */
+    fun isLocalProxyInboundEnabled(): Boolean = InboundPolicy.isLocalProxyRequired(
+        vpnMode = isVpnMode(),
+        hevTunnel = isUsingHevTun(),
+        rootMode = isRootMode(),
+        rootLanSharing = MmkvManager.decodeSettingsBool(AppConfig.PREF_ROOT_LAN_SHARING),
+        localProxyPref = MmkvManager.decodeSettingsBool(AppConfig.PREF_ENABLE_LOCAL_PROXY, true),
+    )
+
+    /** The HTTP inbound only exists when the local proxy is enabled and its port differs from SOCKS. */
+    fun isHttpInboundEnabled(): Boolean =
+        InboundPolicy.isHttpInboundEnabled(isLocalProxyInboundEnabled(), getHttpPort(), getSocksPort())
+
+    /** ME-16: a subscription may be fetched outside the tunnel only with this explicit opt-in. */
+    fun isDirectSubscriptionFetchAllowed(): Boolean =
+        MmkvManager.decodeSettingsBool(AppConfig.PREF_ALLOW_DIRECT_SUBSCRIPTION, false)
 
     /**
      * Get delay test URL.
