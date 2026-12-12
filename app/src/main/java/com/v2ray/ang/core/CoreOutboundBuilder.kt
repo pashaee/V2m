@@ -129,7 +129,11 @@ object CoreOutboundBuilder {
                 max = 75,
                 label = "TCP keep-alive interval"
             )
-            sockopt.tcpFastOpen = CoreSettings.source.bool(AppConfig.PREF_TCP_FAST_OPEN, false)
+            // P1 hard ban: TFO is never emitted (middleboxes drop data-carrying SYNs); the pref is read only to log it.
+            if (CoreSettings.source.bool(AppConfig.PREF_TCP_FAST_OPEN, false)) {
+                LogUtil.w(AppConfig.TAG, "tcpFastOpen is permanently disabled in this build; the setting was ignored")
+            }
+            sockopt.tcpFastOpen = false
 
         } catch (e: Exception) {
             LogUtil.e(AppConfig.TAG, "Failed to update outbound with global settings", e)
@@ -716,9 +720,14 @@ object CoreOutboundBuilder {
         }
         finalMask?.let {
             val parsedFinalMask = JsonUtil.parseString(finalMask)
-            if (parsedFinalMask != null) {
-                streamSettings.finalmask = parsedFinalMask
-            } else {
+            // PERF hard ban: a profile may carry fragment/noise masks; they are stripped before emission.
+            val cleanedFinalMask = FinalMaskSanitizer.sanitize(parsedFinalMask)
+            if (parsedFinalMask != null && cleanedFinalMask == null) {
+                LogUtil.w(AppConfig.TAG, "Profile finalMask contained only banned fragment/noise masks, dropped")
+            }
+            if (cleanedFinalMask != null) {
+                streamSettings.finalmask = cleanedFinalMask
+            } else if (parsedFinalMask == null) {
                 LogUtil.w("V2rayConfigManager", "Invalid finalMask JSON, keeping previously generated finalmask")
             }
         }
@@ -736,7 +745,26 @@ object CoreOutboundBuilder {
      */
     fun populateTlsSettings(streamSettings: OutboundBean.StreamSettingsBean, profileItem: ProfileItem, sniExt: String?) {
         val streamSecurity = profileItem.security.orEmpty()
-        val allowInsecure = profileItem.insecure == true && profileItem.pinnedCA256.isNullOrEmpty()
+        val configuredAlpn = profileItem.alpn?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }
+            ?.takeIf { it.isNotEmpty() }
+        // P1 invariants: ALPN per transport, TLS-only + verified certificate on CF, TFO always off.
+        val invariants = TransportInvariantPolicy.normalize(
+            transport = streamSettings.network,
+            security = streamSecurity,
+            flow = profileItem.flow,
+            alpn = configuredAlpn,
+            insecure = profileItem.insecure == true && profileItem.pinnedCA256.isNullOrEmpty(),
+            tcpFastOpen = CoreSettings.source.bool(AppConfig.PREF_TCP_FAST_OPEN, false),
+        )
+        val allowInsecure = invariants.allowInsecure
+        if (invariants.cloudflare && (allowInsecure != (profileItem.insecure == true && profileItem.pinnedCA256.isNullOrEmpty())
+                    || invariants.security != streamSecurity.nullIfBlank())
+        ) {
+            LogUtil.i(
+                AppConfig.TAG,
+                "${profileItem.configType} '${profileItem.remarks}': CF invariants applied (${invariants.appliedRules.joinToString(", ")})"
+            )
+        }
         val sni = if (profileItem.sni.isNullOrEmpty()) {
             when {
                 sniExt.isNotNullEmpty() && Utils.isDomainName(sniExt) -> sniExt
@@ -747,13 +775,13 @@ object CoreOutboundBuilder {
             profileItem.sni
         }
 
-        streamSettings.security = streamSecurity.nullIfBlank()
+        streamSettings.security = (invariants.security ?: streamSecurity).nullIfBlank()
         if (streamSettings.security == null) return
         val tlsSetting = OutboundBean.StreamSettingsBean.TlsSettingsBean(
             allowInsecure = allowInsecure,
             serverName = sni.nullIfBlank(),
             fingerprint = resolveFingerprint(profileItem),
-            alpn = profileItem.alpn?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }.takeIf { !it.isNullOrEmpty() },
+            alpn = invariants.alpn,
             cipherSuites = profileItem.cipherSuites.nullIfBlank(),
             echConfigList = profileItem.echConfigList.nullIfBlank(),
             verifyPeerCertByName = profileItem.verifyPeerCertByName.nullIfBlank(),
@@ -777,92 +805,33 @@ object CoreOutboundBuilder {
     }
 
     /**
-     * Updates the outbound with fragment settings for traffic optimization.
+     * Former fragment/noise emitter — now a permanent kill switch (PERF hard ban).
      *
-     * Configures packet fragmentation for TLS and REALITY protocols if enabled.
+     * Fragmentation and UDP noise are never emitted in this fork: on Iranian mobile networks the former gets the
+     * ClientHello dropped/reordered and the latter corrupts QUIC and Telegram voice. The settings keys still exist
+     * (an upgraded install may carry `true`), so they are read only to log why nothing happened, and any mask that
+     * a profile or a user-supplied JSON already carries is stripped by [FinalMaskSanitizer].
      *
-     * @param streamSettings The streamSettings object to be modified
-     * @return true if fragment configuration was successful, false otherwise
+     * @return always true; a banned mask is not an error condition.
      */
     private fun updateOutboundFragment(streamSettings: OutboundBean.StreamSettingsBean): Boolean {
         try {
-            if (CoreSettings.source.bool(AppConfig.PREF_FRAGMENT_ENABLED, false) == false) {
-                return true
-            }
-            if (streamSettings.security != AppConfig.TLS
-                && streamSettings.security != AppConfig.REALITY
+            if (CoreSettings.source.bool(AppConfig.PREF_FRAGMENT_ENABLED, false) ||
+                CoreSettings.source.bool(AppConfig.PREF_FRAGMENT_UDP_NOISE, false)
             ) {
-                return true
-            }
-            if (streamSettings.sockopt?.dialerProxy.isNotNullEmpty()) {
-                return true
-            }
-
-            var packets =
-                CoreSettings.source.string(AppConfig.PREF_FRAGMENT_PACKETS) ?: "tlshello"
-            if (streamSettings.security == AppConfig.REALITY
-                && packets == "tlshello"
-            ) {
-                packets = "1-3"
-                // REALITY needs byte-level splitting; the UI keeps showing "tlshello", so log the rewrite.
-                LogUtil.i(
+                LogUtil.w(
                     AppConfig.TAG,
-                    "REALITY requires packets=1-3, overriding tlshello (length/delay unchanged)"
+                    "Fragment/UDP-noise is permanently disabled in this build; the settings were ignored"
                 )
             }
+            when (val existing = streamSettings.finalmask) {
+                is OutboundBean.StreamSettingsBean.FinalMaskBean ->
+                    streamSettings.finalmask = FinalMaskSanitizer.sanitize(existing)
 
-            val fragmentMask = OutboundBean.StreamSettingsBean.FinalMaskBean.MaskBean(
-                type = "fragment",
-                settings = OutboundBean.StreamSettingsBean.FinalMaskBean.MaskBean.MaskSettingsBean(
-                    packets = packets,
-                    length = CoreSettings.source.string(AppConfig.PREF_FRAGMENT_LENGTH)
-                        ?: "50-100",
-                    delay = CoreSettings.source.string(AppConfig.PREF_FRAGMENT_INTERVAL)
-                        ?: "10-20",
-                    maxSplit = CoreSettings.source.string(AppConfig.PREF_FRAGMENT_MAXSPLIT)
-                        ?: "10"
-                )
-            )
-            val noiseMask = OutboundBean.StreamSettingsBean.FinalMaskBean.MaskBean(
-                type = "noise",
-                settings = OutboundBean.StreamSettingsBean.FinalMaskBean.MaskBean.MaskSettingsBean(
-                    noise = listOf(
-                        OutboundBean.StreamSettingsBean.FinalMaskBean.MaskBean.MaskSettingsBean.NoiseMaskBean(
-                            rand = "10-20",
-                            delay = "10-16",
-                        )
-                    )
-                )
-            )
-
-            val finalMaskObj = streamSettings.finalmask?.let { existingFinalMask ->
-                JsonUtil.parseString(JsonUtil.toJson(existingFinalMask))
-            } ?: JsonObject()
-
-            fun appendMask(scope: String, mask: OutboundBean.StreamSettingsBean.FinalMaskBean.MaskBean) {
-                val current = finalMaskObj.get(scope)
-                if (current != null && current.isJsonArray && current.asJsonArray.size() > 0) {
-                    return
-                }
-
-                val newArray = JsonArray()
-                newArray.add(JsonUtil.parseString(JsonUtil.toJson(mask)))
-
-                if (current != null && current.isJsonArray) {
-                    current.asJsonArray.forEach { newArray.add(it) }
-                }
-                finalMaskObj.add(scope, newArray)
+                is JsonObject -> streamSettings.finalmask = FinalMaskSanitizer.sanitize(existing)
             }
-
-            appendMask("tcp", fragmentMask)
-            // UDP noise mutates UDP payloads and can corrupt the QUIC handshake; it is opt-in only.
-            // TCP fragment/finalmask stays untouched: it is what gets through filtering.
-            if (CoreSettings.source.bool(AppConfig.PREF_FRAGMENT_UDP_NOISE, false)) {
-                appendMask("udp", noiseMask)
-            }
-            streamSettings.finalmask = finalMaskObj
         } catch (e: Exception) {
-            LogUtil.e(AppConfig.TAG, "Failed to update outbound fragment", e)
+            LogUtil.e(AppConfig.TAG, "Failed to enforce the fragment ban", e)
             return false
         }
         return true
@@ -889,8 +858,9 @@ object CoreOutboundBuilder {
         val finalMask = profileItem.finalMask
         finalMask?.let {
             val parsedFinalMask = JsonUtil.parseString(profileItem.finalMask)
-            if (parsedFinalMask != null) {
-                streamSettings.finalmask = parsedFinalMask
+            val cleanedFinalMask = FinalMaskSanitizer.sanitize(parsedFinalMask)
+            if (cleanedFinalMask != null) {
+                streamSettings.finalmask = cleanedFinalMask
             } else {
                 LogUtil.w("V2rayConfigManager", "Invalid finalMask JSON, keeping previously generated finalmask")
             }

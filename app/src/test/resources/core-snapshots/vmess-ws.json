@@ -18,6 +18,9 @@
     "tlsSettings": {
       "allowInsecure": false,
       "serverName": "cdn.example.com",
+      "alpn": [
+        "http/1.1"
+      ],
       "fingerprint": "chrome"
     },
     "sockopt": {
