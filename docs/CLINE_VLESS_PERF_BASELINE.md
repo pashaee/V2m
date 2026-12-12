@@ -12,7 +12,8 @@
 | Allowed-failure baseline | **0** (was 1: `AppPickerViewModelTest`) | LO-14 fix, commit `cf75bb0` |
 | Snapshot goldens | six shapes green; the only diff ever accepted is the 9-line `alpn` addition from PERF-03 | `CoreOutboundSnapshotTest` |
 | Native payload removed | 34.75 MB/ABI (arm64), 35.07 MB/ABI (v7a) — psiphon core + lyrebird | `app/libs` inventory, `a42a7ca` |
-| Debug APK, arm64 | 96.74 MB before **and** after the removal in this environment → **inconclusive**; release-build measurement pending | `app/build/outputs/apk/...` |
+| Debug APK natives, arm64 | **52.39 MB now** vs 87.14 MB if the two removed libraries were still packaged (-34.75 MB, uncompressed: `useLegacyPackaging = true`); the APK total stays 96.74 MB because the debug artifact is dominated by dex/assets | APK zip listing + `libs/` inventory |
+| Removed libraries inside the built APK | **0** (`lyrebird`/`psiphon` absent) | zip entry scan of `v2m_3.0.0_arm64-v8a.apk` |
 | Synthetic matrix (10a) | **216/216 cells pass** (loss x RTT x MTU x UDP x DNS x handover) | `AdaptiveMatrixTest` |
 | Device/lab validation (10b) | **not run** | no `adb`/device |
 
