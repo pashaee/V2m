@@ -363,17 +363,11 @@ object MmkvManager {
                 }
             }
 
-            val serverList = if (append) {
-                decodeServerList(subscriptionId)
-            } else {
-                mutableListOf()
-            }
-            val indexedServers = serverList.toHashSet()
-            profiles.keys.forEach { guid ->
-                if (indexedServers.add(guid)) {
-                    serverList.add(0, guid)
-                }
-            }
+            val serverList = ProfileIndexPolicy.nextIndex(
+                current = if (append) decodeServerList(subscriptionId) else emptyList(),
+                incoming = profiles.keys,
+                append = append,
+            )
             requireStorageWrite(
                 persistServerList(serverList, subscriptionId),
                 "Failed to publish profile index",
