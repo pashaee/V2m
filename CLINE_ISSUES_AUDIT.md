@@ -633,7 +633,28 @@ Test: JVM codec/versioning test. **Deps** CR-05 (touches the same gate).
 
 ---
 
-## Appendix A — Coverage of every package (`CLINE_ARCHITECTURE.md` §1.1)
+## 5. Performance / adaptive tuning (PERF phase)
+
+This tier is **not** a defect list: it is the design record of the adaptive-performance phase, kept in the audit so
+every later tune can be traced to an ID. Rule: no global default may change without multi-region evidence
+(`CLINE_VLESS_PERF_BASELINE.md` §6).
+
+| ID | Item | Status | Evidence |
+|---|---|---|---|
+| PERF-01 | Capability verdicts keyed by core version (was ME-17) | **fixed** | `CapabilityKeyCodec`, `CoreConfigCapabilities`, `CapabilityVersionTest` |
+| PERF-02 | Fragment/finalmask/UDP noise permanently disabled (kill switch + sanitizer) | **fixed** | `FinalMaskSanitizer`, `NoFragmentUdpNoiseTest` |
+| PERF-03 | CF transport invariants (ALPN per transport, tls-only, verified, no vision, TFO off) | **fixed** | `TransportInvariantPolicy`, `CfProfileCompatTest`, 9-line intentional golden diff |
+| PERF-04 | Per-network adaptive engine (identity, state machine, store, presets) | **fixed (engine)**; probe execution **device-pending** | `NetworkIdentity`, `TuningPolicy`, `NetworkTuningStore`, `TuningPolicyTest`, `AdaptiveSafetyTest`, `TuningStoreTest` |
+| PERF-05 | Phase-3 test debt (zip/http/flags/subscription) + direct-fetch policy | **fixed** | `ZipAtomicityTest`, `HttpClientReuseTest`, `SettingsFlagTest`, `SubscriptionFallbackTest` |
+| PERF-06 | QUIC/UDP-443 block emitted for CF transports in routing | **not started** (policy only; golden change needs a device) | `TransportInvariantPolicy.blockUdp443` |
+| PERF-07 | Instagram/Telegram routing + per-network fakeDNS/DNS-pin rules | **not started** (device-pending) | baseline §3–4 |
+| PERF-08 | Transport/mux ranking + observatory history per network | **not started** | — |
+| PERF-09 | Aether/WARP offload of media + diagnostic screen | **not started** | `TuningPolicy.Param.AETHER_MODE` |
+| PERF-10 | Lab condition matrix (loss/RTT/MTU/UDP/DNS/handover) | **not run** (no device) | baseline §5 |
+
+Rollback: `PERF-01/02/03` = `534504a`, `04` = `39a25e5`, `05` = `8b7eff4`; each is revertible on its own.
+
+
 
 | Package | Depth | What was done | Findings |
 |---|---|---|---|
@@ -730,7 +751,9 @@ Test: JVM codec/versioning test. **Deps** CR-05 (touches the same gate).
 | 2 | 2026-12-12 | none | not probed |
 | 3 | 2026-12-12 | none | not probed; **ME-19 candidate (first connect with a poisoned DNS and no cache hangs) not registered** — it stays a hypothesis |
 
-No hypothesis above was promoted to a finding in phases 1–3, so no new High/Critical tier was added.
+| PERF | 2026-12-12 | none (`adb devices` empty) | not probed; the lab condition matrix (PERF-10) and every per-network tune stay device-pending |
+
+No hypothesis above was promoted to a finding in phases 1–3, so no new High/Critical tier was added. No field tuning was recorded in the PERF phase either: the conservative floor remains the only default with a code-level guarantee.
 
 
 ### Phase-2 probe status (2026-12-12)
@@ -759,7 +782,7 @@ were executed and no hypothesis was promoted to a finding:
 
 ## Executive summary
 
-**49 findings** — 6 Critical · 10 High · 18 Medium · 15 Low. 47 confirmed by code, 2 device-pending
+**49 findings** — 6 Critical · 10 High · 18 Medium · 15 Low. 47 confirmed by code, 2 device-pending. The PERF tier (§5) is a design record, not a defect count
 (CR-04, HI-06). Previous documents re-tested: 21 confirmed, 5 refuted, 10 already fixed. Phase-1 status is in §1
 and phase-2 status in §2 (9 fixed + HI-06 device-pending); ME-17 (phase 1) and LO-13/LO-14 (phase 2) are registered
 only.
