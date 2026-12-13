@@ -256,3 +256,41 @@ Gate: **347 tests per flavour, 0 failures** (was 298). Remote untouched (`origin
 ### Remote safety
 
 Every command in this phase was local: `status/add/commit/log/show/ls-tree/rev-parse/rev-list` plus build commands. `origin/master` was `62c32a1` at the start and is `62c32a1` now; nothing was pushed, fetched, pulled or rebased onto the remote. Upload is the owner step.
+
+## 12. Phase PERF-3d — Aether policy + ME-03 wiring (local commits only)
+
+Gate: **360 tests per flavour, 0 failures** (was 347). `origin/master` still `62c32a1`; local ahead by 7.
+
+| Commit | IDs | What |
+|---|---|---|
+| `80b88d4` | W1/ME-03 | `Utils.isValidSubUrl` now delegates to `SubscriptionUrlClassifier.isAcceptableSubscriptionUrl` (https anywhere, http only loopback/LAN, IPv6 ULA accepted) |
+| `c15c8c4` | W3 | user-triggered Aether policy: `aetherMode` removed from the tuning space, DNS routed off the Aether listener, all UDP blocked while Aether is active, three guard tests |
+
+### Aether policy (replaces the withdrawn "offload/abort" addendum)
+
+* **User-triggered only.** Only an `AETHER` profile (or the user's own masque custom JSON) produces the loopback SOCKS
+  outbound; `AetherUserTriggeredTest` asserts a VLESS outbound is still `vless` and its JSON never mentions the
+  listener port or a socks protocol.
+* **No automatic anything.** `TuningPolicy.Param` no longer has `AETHER_MODE` (the comment says why), no candidate value
+  is `h2`/`h3`, and `AetherRoutingPolicy.allowsAutomaticAetherTarget()` is hard `false`; `NoAutoOffloadTest` fails if
+  anyone re-adds a knob, a candidate or a long-probe path that yields one.
+* **DNS never enters the listener.** In `configureDns`, when any resolved outbound is Aether the dns-module rule and the
+  port-53 rule target `direct` instead of `proxy`, and the proxy balancer is skipped. *Documented temporary limitation:*
+  there is no DNS-over-Aether design yet; the alternative (queries dropped by the SOCKS listener) is worse.
+* **UDP never enters the listener.** The routing tail adds `{network: udp, outboundTag: blocked}` while Aether is
+  active (QUIC, DNS-over-UDP and voice included) and returns early, so the CF-only QUIC rule is not double-added.
+* **CR-06 reaping untouched** (it is cleanup, not traffic). Aether classes and binaries stay for the next phase.
+
+### Wired vs still pending
+
+* **Wired this phase:** ME-03 (classifier), plus the Aether routing/DNS/UDP guards.
+* **Policy written, call-site pending:** ME-15 (liveness), ME-02 (import dedupe), ME-06 (MMKV recovery), ME-08
+  (port dialog), ME-18 (banner), ME-01 (UID), `DnsPinScope`, `TuningApplyGate`/`ProbeScheduler`/`AdaptiveWatchdog`
+  (the service collector), ranking (C4), diagnostic/preset UI (C5/W6).
+* **Deferred by policy:** Aether offload (PERF-09) stays deferred — recorded in the audit.
+* **Device-pending:** every probe row, the leak/IG/TG checks and the 10b shaped matrix (no device, no `adb`).
+
+### Remote safety
+
+Only local git (`status/add/commit/log/show/ls-tree/rev-parse/rev-list`) and builds were run. `origin/master` was
+`62c32a1` at the start of the phase and is `62c32a1` now; nothing was pushed, fetched, pulled, rebased or merged.

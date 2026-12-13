@@ -656,6 +656,13 @@ every later tune can be traced to an ID. Rule: no global default may change with
 | SEC-02 | Repository hygiene | **partially done**: history scan clean except SEC-01; GitHub secret-scanning/push-protection and repo visibility are owner actions | §10 of the perf report |
 | LO-14 | `AppPickerViewModelTest` fails on the studio JDK | **fixed** — baseline is now **0 failures** | byte-buddy experimental + self-attach in `testOptions` (`cf75bb0`) |
 
+**PERF-3d status (local, unpushed):** Aether is now **user-triggered only** - `aetherMode` is removed from the
+tuning space, DNS is routed off the Aether listener (dns-module + port-53 -> direct) and all UDP is blocked
+while an Aether outbound is active; guarded by AetherUserTriggeredTest, AetherDnsUdpGuardTest and
+NoAutoOffloadTest. **PERF-09 (automatic Aether offload) is deferred by policy**, not pending work. ME-03 is
+**wired** (isValidSubUrl -> pure classifier). ME-15/02/06/08/18/01 and the C3/C4/W6 service+UI wiring remain
+policy-only. Gate: 360 tests per flavour, 0 failures. Commits `80b88d4` (ME-03) and `c15c8c4` (Aether policy).
+
 **PERF-3c status (local, unpushed):** the pure layer for ME-15 (daemon liveness), ME-02 (content dedupe), ME-06
 (per-store recovery incl. tuning-cache reset), ME-03 (IPv6-safe subscription URL classifier), the C3 gates
 (apply gate / probe scheduler / watchdog) and the PERF-07 pin scope (per-network keys + handover
