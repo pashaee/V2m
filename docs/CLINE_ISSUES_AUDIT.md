@@ -529,8 +529,8 @@ flavour with only the allowed LO-14 failure. See `CLINE_PHASE3_REPORT.md`. IDs u
 | ME-03 | **fixed** | `8bdff43` |
 | ME-04 | **fixed** (clears the known `UtilsTest` failure) | `8bdff43` |
 | ME-07 | **fixed** | `70871d4` |
-| ME-08 | **fixed** (MTU path; port-field rejection partial) | `70871d4` |
-| ME-18 | **fixed** | `70871d4` |
+| ME-08 | **wired** (MTU clamp + port-field rejection via `PortInput`) | `9043308` |
+| ME-18 | **wired** (runtime banner via `HijackSkipNotifier`; device-pending visibility) | `ea1c67e` |
 | ME-05 | **fixed** | `ac384bb` |
 | ME-09 | **fixed** | `ac384bb` |
 | ME-10 | **fixed (test pending)** | `ac384bb` |
@@ -539,7 +539,8 @@ flavour with only the allowed LO-14 failure. See `CLINE_PHASE3_REPORT.md`. IDs u
 | ME-14 | **fixed (test pending)** | `ac384bb` |
 | ME-16 | **fixed (test pending)** | `ac384bb` |
 | ME-17 | **not started** | — |
-| ME-01 / ME-02 / ME-06 / ME-15 | **not started** | — |
+| ME-01 / ME-06 | **fixed** | `29205d0` / `0917af5` |
+| ME-02 / ME-15 | **wired** (import dedupe / liveness probe; ME-15 device-pending) | `54a79ed` / `ea1c67e` |
 
 > Format is condensed: severity/rule · category · files · root · repro · fix · acceptance.
 
@@ -662,6 +663,14 @@ while an Aether outbound is active; guarded by AetherUserTriggeredTest, AetherDn
 NoAutoOffloadTest. **PERF-09 (automatic Aether offload) is deferred by policy**, not pending work. ME-03 is
 **wired** (isValidSubUrl -> pure classifier). ME-15/02/06/08/18/01 and the C3/C4/W6 service+UI wiring remain
 policy-only. Gate: 360 tests per flavour, 0 failures. Commits `80b88d4` (ME-03) and `c15c8c4` (Aether policy).
+
+**PERF-3f status (local, unpushed):** the four remaining call-sites are now wired, without changing any policy
+logic. ME-15 -> `DaemonLivenessMonitor` drives `DaemonLivenessPolicy` from the main screen (lifecycle-aware register
+reply + bounded probe, <=5s death detection); ME-02 -> `AngConfigManager.commitProfiles` builds keys via
+`ImportDedupePlanner` (update-in-place, legacy GUID preserved); ME-08 -> the SOCKS-port dialog validates via
+`PortInput` + `SettingsValidation.portsConflict`; ME-18 -> a skipped DNS hijack publishes through
+`HijackSkipNotifier` and is shown as a runtime banner. Device-pending: ME-15 force-stop visibility, ME-18 banner
+visibility. Gate: 393 tests per flavour, 0 failures. Commits `54a79ed`, `9043308`, `ea1c67e`. Nothing pushed.
 
 **PERF-3c status (local, unpushed):** the pure layer for ME-15 (daemon liveness), ME-02 (content dedupe), ME-06
 (per-store recovery incl. tuning-cache reset), ME-03 (IPv6-safe subscription URL classifier), the C3 gates

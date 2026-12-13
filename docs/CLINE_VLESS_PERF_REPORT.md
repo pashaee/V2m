@@ -225,7 +225,7 @@ Per commit: `git revert 534504a` (back to pref-controlled fragment, unversioned 
 `pref_tuning_preset` and `net_tune_*` records.
 
 
-## 11. Phase PERF-3c — pure engine/gate layer + 10a matrix (local commits only)
+## 11. Phase PERF-3c ï¿½ pure engine/gate layer + 10a matrix (local commits only)
 
 Gate: **347 tests per flavour, 0 failures** (was 298). Remote untouched (`origin/master` still `62c32a1`; local ahead by 3).
 
@@ -237,15 +237,15 @@ Gate: **347 tests per flavour, 0 failures** (was 298). Remote untouched (`origin
 
 ### What the new layer enforces
 
-* **ME-15** — a missed probe is not death: `NONE` stays `TRANSITIONAL` until `PROBE_TIMEOUT_MS`, a reloading core is never reported dead, the re-probe backoff is bounded (1 s to 30 s), and probing stops only when the screen is hidden and the last state is healthy.
-* **ME-02** — imports match on a normalised content fingerprint (protocol/endpoint/transport/security/SNI/path plus a digest of the credential, never the credential), so a re-import updates the existing profile and keeps its legacy random GUID; new profiles get a deterministic `v2m-<24 hex>` id so per-network history survives.
-* **ME-06** — per-store recovery: profiles/subscriptions are discarded and surfaced (never written back), assets are rebuilt, settings recover, and the learned tuning cache is dropped with a reset to the conservative floor; `neverWriteTruncatedView` is a property of the action type and is asserted for every store x failure pair.
-* **ME-03** — `SubscriptionUrlClassifier` parses `scheme://[userinfo@]host[:port]` itself, so `http://[fd00::1]/sub` is valid while junk stays invalid; `isPrivateHost` flags only IP literals.
-* **C3 apply path** — `TuningApplyGate` refuses a value unless capability is proven, the request is not stale (generation), the user is not stopping, no handover is in flight, and 30 s passed since the last tuning reload; applying advances the generation so in-flight requests go stale.
-* **C3 scheduler** — `ProbeScheduler` blocks exploration on low battery, doze, screen-off, stop and handover, and every refusal is explainable for the diagnostic screen.
-* **C3 watchdog** — `AdaptiveWatchdog` demotes on start failures, a stall, a success-rate drop, a TTFB spike or a CF error spike; a healthy window only confirms, it never raises confidence.
-* **PERF-07 (pin half)** — `DnsPinScope` keys pins per network (`dns_pin_<net>_<hosthash>`), expires them after 24 h and invalidates all of them on a handover.
-* **10a** — `AdaptiveMatrixTest` runs the full 216-cell grid (loss x RTT x link-MTU x UDP x DNS x handover) through scheduler/policy and asserts bounded convergence, no oscillation, no retry inside the demote hold, budget compliance, no banned knob and a flat CF-error proxy.
+* **ME-15** ï¿½ a missed probe is not death: `NONE` stays `TRANSITIONAL` until `PROBE_TIMEOUT_MS`, a reloading core is never reported dead, the re-probe backoff is bounded (1 s to 30 s), and probing stops only when the screen is hidden and the last state is healthy.
+* **ME-02** ï¿½ imports match on a normalised content fingerprint (protocol/endpoint/transport/security/SNI/path plus a digest of the credential, never the credential), so a re-import updates the existing profile and keeps its legacy random GUID; new profiles get a deterministic `v2m-<24 hex>` id so per-network history survives.
+* **ME-06** ï¿½ per-store recovery: profiles/subscriptions are discarded and surfaced (never written back), assets are rebuilt, settings recover, and the learned tuning cache is dropped with a reset to the conservative floor; `neverWriteTruncatedView` is a property of the action type and is asserted for every store x failure pair.
+* **ME-03** ï¿½ `SubscriptionUrlClassifier` parses `scheme://[userinfo@]host[:port]` itself, so `http://[fd00::1]/sub` is valid while junk stays invalid; `isPrivateHost` flags only IP literals.
+* **C3 apply path** ï¿½ `TuningApplyGate` refuses a value unless capability is proven, the request is not stale (generation), the user is not stopping, no handover is in flight, and 30 s passed since the last tuning reload; applying advances the generation so in-flight requests go stale.
+* **C3 scheduler** ï¿½ `ProbeScheduler` blocks exploration on low battery, doze, screen-off, stop and handover, and every refusal is explainable for the diagnostic screen.
+* **C3 watchdog** ï¿½ `AdaptiveWatchdog` demotes on start failures, a stall, a success-rate drop, a TTFB spike or a CF error spike; a healthy window only confirms, it never raises confidence.
+* **PERF-07 (pin half)** ï¿½ `DnsPinScope` keys pins per network (`dns_pin_<net>_<hosthash>`), expires them after 24 h and invalidates all of them on a handover.
+* **10a** ï¿½ `AdaptiveMatrixTest` runs the full 216-cell grid (loss x RTT x link-MTU x UDP x DNS x handover) through scheduler/policy and asserts bounded convergence, no oscillation, no retry inside the demote hold, budget compliance, no banned knob and a flat CF-error proxy.
 
 ### Still pending
 
@@ -257,7 +257,7 @@ Gate: **347 tests per flavour, 0 failures** (was 298). Remote untouched (`origin
 
 Every command in this phase was local: `status/add/commit/log/show/ls-tree/rev-parse/rev-list` plus build commands. `origin/master` was `62c32a1` at the start and is `62c32a1` now; nothing was pushed, fetched, pulled or rebased onto the remote. Upload is the owner step.
 
-## 12. Phase PERF-3d — Aether policy + ME-03 wiring (local commits only)
+## 12. Phase PERF-3d ï¿½ Aether policy + ME-03 wiring (local commits only)
 
 Gate: **360 tests per flavour, 0 failures** (was 347). `origin/master` still `62c32a1`; local ahead by 7.
 
@@ -287,7 +287,7 @@ Gate: **360 tests per flavour, 0 failures** (was 347). `origin/master` still `62
 * **Policy written, call-site pending:** ME-15 (liveness), ME-02 (import dedupe), ME-06 (MMKV recovery), ME-08
   (port dialog), ME-18 (banner), ME-01 (UID), `DnsPinScope`, `TuningApplyGate`/`ProbeScheduler`/`AdaptiveWatchdog`
   (the service collector), ranking (C4), diagnostic/preset UI (C5/W6).
-* **Deferred by policy:** Aether offload (PERF-09) stays deferred — recorded in the audit.
+* **Deferred by policy:** Aether offload (PERF-09) stays deferred ï¿½ recorded in the audit.
 * **Device-pending:** every probe row, the leak/IG/TG checks and the 10b shaped matrix (no device, no `adb`).
 
 ### Remote safety
@@ -295,7 +295,7 @@ Gate: **360 tests per flavour, 0 failures** (was 347). `origin/master` still `62
 Only local git (`status/add/commit/log/show/ls-tree/rev-parse/rev-list`) and builds were run. `origin/master` was
 `62c32a1` at the start of the phase and is `62c32a1` now; nothing was pushed, fetched, pulled, rebased or merged.
 
-## 13. Phase PERF-3e — ME-06 / ME-01 wiring (local commits only)
+## 13. Phase PERF-3e ï¿½ ME-06 / ME-01 wiring (local commits only)
 
 Gate: **370 tests per flavour, 0 failures** (was 360). `origin/master` still `62c32a1`; local ahead by 10.
 
@@ -323,3 +323,80 @@ Gate: **370 tests per flavour, 0 failures** (was 360). `origin/master` still `62
 
 Local git only (`status/add/commit/log/show/rev-parse/rev-list`) plus builds. `origin/master` was `62c32a1` at the
 start of the phase and is `62c32a1` now.
+
+## 14. Phase PERF-3f â€” ME-15 / ME-02 / ME-08 / ME-18 wiring (local commits only)
+
+Gate: **393 tests per flavour, 0 failures** (was 370; +23 wiring tests). Both flavours assemble. `origin/master`
+still `62c32a1`; local master ahead by 15 commits (this docs commit included). No policy logic was changed â€” only
+the call-sites now invoke the already-green policies.
+
+| Commit | IDs | What |
+|---|---|---|
+| `54a79ed` | ME-02 | `AngConfigManager.commitProfiles` assigns keys via `ImportDedupePlanner` (update-in-place) |
+| `9043308` | ME-08 | SOCKS-port dialog validator via `PortInput` + `SettingsValidation.portsConflict` |
+| `ea1c67e` | ME-15 + ME-18 | daemon liveness probe loop + lifecycle-aware register reply; DNS-hijack-skip runtime banner |
+
+### ME-15 â€” liveness (call-site: MainRepository/MainViewModel)
+
+* **Call-site:** the service register reply (`CoreServiceManager.ReceiveMessageHandler`) now carries the
+  `CoreLifecycleState` name; `MainRepository` maps STARTING/RELOADING/STOPPING to `StateTransitional` and emits
+  `StateRunning`/`StateNotRunning` otherwise. `MainViewModel` owns a `DaemonLivenessMonitor` and a probe loop started
+  from `MainActivity.onResume` (`MSG_REGISTER_CLIENT`), bounded by `DaemonLivenessPolicy.PROBE_TIMEOUT_MS` (1.5 s);
+  the reply window is followed by a 1 s cadence while visible and the policy's 1 s -> 30 s backoff while hidden.
+* **Diff:** new `core/DaemonLivenessMonitor.kt` (delegates every interpretation to `DaemonLivenessPolicy`),
+  `ui/main/MainServiceEvent.kt` (`StateTransitional`), `MainRepository`, `MainViewModel`, `MainActivity`,
+  `CoreServiceManager` (reply content).
+* **Tests:** `RepositoryLivenessWiringTest` (6) â€” no-reply flips to DISCONNECTED at the boundary, TRANSITIONAL never
+  dies, a definitive stop is immediate, a fresh probe after ALIVE re-arms the window, cadence bounded 1 s -> 30 s.
+* **Risk:** extra `MSG_REGISTER_CLIENT` broadcasts while the screen is visible (~2.5 s cycle). The reply is
+  idempotent and does not reset an in-progress ping/test. HI-10 handovers are exempt via the lifecycle phase.
+* **Rollback:** `git revert ea1c67e` (ME-15/ME-18 are one commit because they share the main-screen plumbing).
+
+### ME-02 â€” import dedupe (call-site: AngConfigManager)
+
+* **Call-site:** `commitProfiles` now builds `ImportDedupe.Existing` from the target group, asks
+  `ImportDedupePlanner.plan` for one key per parsed profile, and hands those keys to `saveServerProfiles`.
+* **Diff:** new `core/ImportDedupePlanner.kt`; a `fingerprintOf(ProfileItem)` mapper (custom / no-endpoint -> null
+  -> legacy random id). UPDATE reuses the existing GUID (SERVER_AFF/SERVER_RAW survive), INSERT uses
+  `ImportDedupe.stableGuid` (`v2m-<24hex>`). Append stays additive (CR-01); a subscription refresh still replaces
+  its own group.
+* **Tests:** `ImportDedupeWiringTest` (7) â€” import-twice collapses to one key, legacy GUID preserved, stable id
+  deterministic, subscription replace keeps matching GUIDs, in-batch duplicates collapse, custom keeps random id.
+* **Risk:** cross-group import of the same link now shares one stable id (documented); removal semantics unchanged
+  for the common same-group case.
+* **Rollback:** `git revert 54a79ed`.
+
+### ME-08 â€” port dialog (call-site: SettingsActivity)
+
+* **Call-site:** the SOCKS-port `SettingsEditItem` now uses
+  `validator = PortInput.isValidSocksPort(text, appendHttpProxy)`.
+* **Diff:** new `core/PortInput.kt` mirrors `SettingsManager.getHttpPort` and delegates the collision to
+  `SettingsValidation.portsConflict`; a `settings_invalid_socks_port` message keeps the dialog open (never persists).
+* **Tests:** `PortValidationWiringTest` (5).
+* **Risk:** only the top-of-range value (65535) collides with the derived `socks+1` HTTP port; blank/normal ports are
+  still accepted. MTU clamp untouched.
+* **Rollback:** `git revert 9043308`.
+
+### ME-18 â€” hijack-skip banner (call-site: CoreConfigManager -> UI)
+
+* **Call-site:** when `dnsPlan.unresolvedHosts` is non-empty and local DNS is enabled, `buildUnifiedConfig`
+  publishes `HijackSkipNotifier.messageFor(...)` (persisted in multi-process MMKV) and broadcasts
+  `MSG_DNS_HIJACK_SKIPPED`; `MainRepository` -> `MainViewModel` -> a dismissible `RuntimeNoticeBanner` on the main screen.
+* **Diff:** new `core/HijackSkipNotifier.kt` (injectable storage), `AppConfig` pref/msg, `CoreConfigManager`,
+  `MainServiceEvent`/`MainDataSource`/`MainContract`/`MainRepository`/`MainViewModel`/`MainScreen`.
+* **Tests:** `HijackSkipBannerWiringTest` (5) with a fake notifier storage.
+* **Risk:** a notice persists until dismissed or until the resolver becomes pinnable again (build clears it). The
+  banner is informational; no routing/DNS behavior changes.
+* **Rollback:** `git revert ea1c67e`.
+
+### Pending (honest)
+
+* **Device-pending:** ME-15 force-stop -> UI flips to disconnected within 5 s; ME-18 banner visibility on a device.
+* Out of this phase (PERF-3g): DnsPinScope wiring + Instagram/Telegram rules + domestic direct + per-network
+  fakeDNS; the adaptive engine (collector -> watchdog -> apply); ranking (C4); diagnostic/preset UI.
+
+### Remote safety
+
+Local git only (`status/add/commit/log/rev-parse`) plus builds. `origin/master` was `62c32a1` at the start of the
+phase and is `62c32a1` now; nothing was pushed, fetched, pulled, rebased or merged.
+
