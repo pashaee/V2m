@@ -575,5 +575,6 @@
     <string name="backup_restore_legacy_readable">%1$d profiles readable after the legacy restore</string>
     <string name="subscription_last_error">Last update failed: %1$s</string>
     <string name="settings_invalid_mtu">MTU must be between %1$d and %2$d</string>
+    <string name="settings_invalid_socks_port">Use another port: the HTTP proxy port (SOCKS + 1) would collide</string>
     <string name="settings_invalid_remote_dns">This resolver cannot be resolved right now. Use an IP literal (e.g. https://1.1.1.1/dns-query) or fix the hostname.</string>
 </resources>

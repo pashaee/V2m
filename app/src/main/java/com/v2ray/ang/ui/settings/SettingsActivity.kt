@@ -30,6 +30,7 @@ import com.v2ray.ang.AppConfig.VPN
 import com.v2ray.ang.R
 import com.v2ray.ang.core.DnsResolverValidation
 import com.v2ray.ang.core.SettingsValidation
+import com.v2ray.ang.core.PortInput
 import com.v2ray.ang.handler.AppLocaleManager
 import com.v2ray.ang.handler.MmkvManager
 import com.v2ray.ang.handler.MmkvManager.rememberMmkvBool
@@ -444,6 +445,9 @@ fun SettingsScreen(
                 SettingsEditItem(
                     title = stringResource(R.string.title_pref_socks_port),
                     value = socksPort,
+                    // ME-08: refuse a SOCKS port that would collide with the derived HTTP proxy port.
+                    validator = { text -> PortInput.isValidSocksPort(text, appendHttpProxy) },
+                    validationError = stringResource(R.string.settings_invalid_socks_port),
                     enabled = effectiveLocalProxy && !dynamicSocksPort,
                     keyboardNumber = true,
                     onValueChanged = { socksPort = it }
