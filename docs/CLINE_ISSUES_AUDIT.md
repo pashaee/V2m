@@ -1,4 +1,4 @@
-# CLINE Issues Audit — V2m (V2RayNG fork)
+﻿# CLINE Issues Audit — V2m (V2RayNG fork)
 
 Generated: **2026-12-12** · Scope: read-only audit of `D:/V2m/V2rayNG` @ v3.0.0 (746), appId `com.v2m.app`
 Inputs: `CLINE_ARCHITECTURE.md` (navigation), `CORE_CAPABILITY_AUDIT.md`, `issues_analysis.md`,
@@ -827,3 +827,12 @@ the fix is final.
 
 *End of audit. Source files were not modified; only the five `CLINE_*` audit/phase files were written.*
 
+
+
+## Appendix E - CORRECTIONS (wiring contradictions, PERF-3e)
+
+| Finding | The docs said | Reality on the code | Resolution |
+|---|---|---|---|
+| ME-06 | a recovery policy had to be introduced; no handler existed | `MmkvManager.recoveryHandler` DID exist (MMKVHandler, CRC + file-length) but always returned `OnErrorRecover` | wired the existing handler to `MmkvRecoveryDecider`/`MmkvRecoveryPolicy` (commit 0917af5); the section-3 file reference now points at the real one |
+| ME-01 | `PackageUidResolver` was missing and had to be created | it existed at `util/PackageUidResolver.kt` but used `getPackageUid` (owner user only) | switched to the current user uid range with `getPackageUidAsUser` (reflective + legacy fallback) and surfaced unresolved names (commit 29205d0) |
+| PERF-3e scope | ME-15/ME-02 wiring implied as done | policies + tests only; no call-site change | recorded as pending in the PERF section and in the perf report section 13 |

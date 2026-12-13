@@ -294,3 +294,32 @@ Gate: **360 tests per flavour, 0 failures** (was 347). `origin/master` still `62
 
 Only local git (`status/add/commit/log/show/ls-tree/rev-parse/rev-list`) and builds were run. `origin/master` was
 `62c32a1` at the start of the phase and is `62c32a1` now; nothing was pushed, fetched, pulled, rebased or merged.
+
+## 13. Phase PERF-3e — ME-06 / ME-01 wiring (local commits only)
+
+Gate: **370 tests per flavour, 0 failures** (was 360). `origin/master` still `62c32a1`; local ahead by 10.
+
+| Commit | IDs | What |
+|---|---|---|
+| `0917af5` | ME-06 | MMKV CRC/length callbacks now ask `MmkvRecoveryPolicy` through `MmkvRecoveryDecider` |
+| `29205d0` | ME-01 | per-user uid resolution + unresolved tracking + the two-state CF/Aether routing assertion |
+
+### E0 - the two contradictions, resolved
+
+* **ME-06:** the handler already existed (`MmkvManager.recoveryHandler`, `onMMKVCRCCheckFail` / `onMMKVFileLengthError`) but returned `OnErrorRecover` **unconditionally** - the exact failure the policy describes: a corrupt profile store handed back a truncated view that the next save persisted. It now routes through `MmkvRecoveryDecider` -> `MmkvRecoveryPolicy`: PROFILE/SUB -> `OnErrorDiscard` + a one-shot `RecoveryNotifier` message, ASSET/SETTINGS -> `OnErrorRecover`, tuning -> reset to conservative (log). `mustDiscard = discard && !recover` because MMKV accepts a single strategy.
+* **ME-01:** `PackageUidResolver` existed but called `getPackageUid` (owner user only), so a work-profile package was silently dropped from the per-app list. It now resolves the current user (`uid / 100_000`), prefers `getPackageUidAsUser` (looked up reflectively because the method is not part of every compileSdk surface, with the legacy call as fallback), records unresolved names in `unresolved()` for the editor, and logs the user id.
+* Both contradictions are recorded in the audit's Appendix D.
+
+### Still pending (unchanged honesty)
+
+* **ME-15** (Repository liveness) and **ME-02** (import dedupe call-site) were **not** wired in this phase: their
+  policies and tests are green, but the call-site change needs the repository/import flows and I stopped short of a
+  half-wired change. They are the first items of PERF-3f alongside the engine collector, ranking and the diagnostic UI.
+* **ME-08** (port dialog), **ME-18** (banner), **DnsPinScope** wiring and the Instagram/Telegram rules: still pending.
+* Device-pending: force-stop <= 5 s liveness check, the empty-store recovery on an emulator, work-profile resolution,
+  leak/IG/TG and the 10b matrix.
+
+### Remote safety
+
+Local git only (`status/add/commit/log/show/rev-parse/rev-list`) plus builds. `origin/master` was `62c32a1` at the
+start of the phase and is `62c32a1` now.
