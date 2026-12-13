@@ -139,6 +139,50 @@ internal object NetworkTuningStore {
     fun capabilityVerdict(capability: String): Boolean =
         CoreConfigCapabilities.isSupportedStrictly(capability)
 
+    // The probe being observed right now. Kept in memory (the engine and the config builder run in the same
+    // daemon process); it is cleared as soon as the probe is accepted or demoted.
+    @Volatile
+    private var pendingNetworkKey: String? = null
+
+    @Volatile
+    private var pendingParam: TuningPolicy.Param? = null
+
+    @Volatile
+    private var pendingValue: String? = null
+
+    /** Marks one parameter/value as "under observation" so the config build emits it before the verdict. */
+    fun setPending(networkKey: String, param: TuningPolicy.Param, value: String) {
+        pendingNetworkKey = networkKey
+        pendingParam = param
+        pendingValue = value
+    }
+
+    fun clearPending() {
+        pendingNetworkKey = null
+        pendingParam = null
+        pendingValue = null
+    }
+
+    fun pendingValueFor(networkKey: String): String? =
+        if (pendingNetworkKey == networkKey) pendingValue else null
+
+    /**
+     * The learned values the config build must overlay right now, plus the single value under observation.
+     * Conservative/manual modes return nothing, so the user's own settings stay in effect.
+     */
+    fun valuesForBuild(networkKey: String, mode: TuningPolicy.Mode): Map<TuningPolicy.Param, String> {
+        // Only *learned* values override the user's settings; the conservative floor is never forced on top of them.
+        if (!TuningPolicy.isAdaptive(mode)) return emptyMap()
+        val record = load(networkKey)
+        val learned = record.values.filter { (param, value) -> record.demoted[param]?.value != value }
+        val param = pendingParam
+        val value = pendingValue
+        return if (param != null && value != null && pendingNetworkKey == networkKey) {
+            learned + (param to value)
+        } else {
+            learned
+        }
+    }
     /** The values the engine would emit right now for [networkKey] under [mode]. */
     fun effectiveValues(networkKey: String, mode: TuningPolicy.Mode): Map<TuningPolicy.Param, String> =
         TuningPolicy.effectiveValues(load(networkKey), mode)

@@ -124,6 +124,15 @@ object CoreServiceManager {
      */
     fun isRunning() = coreController.isRunning
 
+    /** ME-15/C3: the current lifecycle generation (a tuning request must not outlive it). */
+    internal fun currentLifecycleGeneration(): Long = lifecycle.currentGeneration()
+
+    /** C3: true while the user is stopping the tunnel (the engine must never reload into a stop). */
+    internal fun isStoppingNow(): Boolean = isStopping.get()
+
+    /** C3: the engine's only apply path — reuses the existing prepare->swap reload. */
+    internal fun reloadForTuning(): Boolean = reloadCore()
+
     /**
      * Gets the name of the currently running server.
      */
@@ -164,6 +173,7 @@ object CoreServiceManager {
                 LogUtil.e(AppConfig.TAG, "StartCore-Manager: $message", e)
                 lifecycle.markFailed()
                 cleanupFailedStart(service)
+                AdaptiveTuningEngine.onStartFailure()
                 MessageHelper.sendMsg2UI(service, AppConfig.MSG_STATE_START_FAILURE, message)
                 false
             }
@@ -176,6 +186,7 @@ object CoreServiceManager {
         launchCore(service, vpnInterface, isReload = false)
         registerReceiverSafely(service)
         startNetworkMonitor(service)
+        AdaptiveTuningEngine.onCoreStarted(service)
     }
 
     @Throws(Exception::class)
@@ -412,10 +423,12 @@ object CoreServiceManager {
         }
 
         NotificationManager.cancelNotification()
+        AdaptiveTuningEngine.stop()
         return coreStopped
     }
 
     private fun cleanupFailedStart(service: Service) {
+        AdaptiveTuningEngine.stop()
         delayTestJob?.cancel()
         delayTestJob = null
 
@@ -511,6 +524,7 @@ object CoreServiceManager {
             connectivity = connectivity,
             onUnderlyingNetworksChanged = { networks -> serviceControl?.setUnderlyingNetworks(networks) },
             onHandover = { reloadCore() },
+            onNetworkChanged = { AdaptiveTuningEngine.onNetworkChanged(service) },
         ).also { it.register() }
     }
 

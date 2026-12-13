@@ -1,5 +1,6 @@
 package com.v2ray.ang.core
 
+import com.v2ray.ang.AppConfig
 import com.v2ray.ang.handler.MmkvManager
 import com.v2ray.ang.handler.SettingsManager
 
@@ -22,8 +23,29 @@ internal object MmkvCoreSettingsSource : CoreSettingsSource {
     override fun string(key: String, default: String?): String? =
         MmkvManager.decodeSettingsString(key, default)
 
-    override fun int(key: String, default: Int, min: Int, max: Int, label: String): Int =
-        SettingsManager.getIntSetting(key, default, min, max, label)
+    override fun int(key: String, default: Int, min: Int, max: Int, label: String): Int {
+        // C3: a per-network learned keep-alive wins over the stored preference (still bounded the same way).
+        val tuned = when (key) {
+            AppConfig.PREF_TCP_KEEPALIVE_IDLE -> TuningOverlay.int(TuningPolicy.Param.KEEPALIVE_IDLE)
+            AppConfig.PREF_TCP_KEEPALIVE_INTERVAL -> TuningOverlay.int(TuningPolicy.Param.KEEPALIVE_INTERVAL)
+            else -> null
+        }
+        if (tuned != null) return tuned.coerceIn(min, max)
+        return SettingsManager.getIntSetting(key, default, min, max, label)
+    }
+}
+
+/**
+ * C3 wiring: the learned values the config builder must overlay for the current build.
+ *
+ * Only values the engine actually accepted (or the single value under observation) appear here; with no learned
+ * values the user's settings are used exactly as before.
+ */
+internal object TuningOverlay {
+    @Volatile
+    var values: Map<TuningPolicy.Param, String> = emptyMap()
+
+    fun int(param: TuningPolicy.Param): Int? = values[param]?.toIntOrNull()
 }
 
 /**

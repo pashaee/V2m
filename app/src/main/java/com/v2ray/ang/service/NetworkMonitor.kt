@@ -30,6 +30,8 @@ class NetworkMonitor(
     private val onUnderlyingNetworksChanged: (Array<Network>?) -> Unit,
     /** @return true when the handover was handled successfully (used to reset the backoff) */
     private val onHandover: () -> Boolean,
+    /** A real upstream change; the adaptive engine re-scopes its per-network state here. */
+    private val onNetworkChanged: () -> Unit = {},
 ) {
     private companion object {
         /** Wi-Fi handovers are usually clean; cellular tower changes are not. */
@@ -77,6 +79,7 @@ class NetworkMonitor(
             // A reload is only justified when the upstream network really changed (Wi-Fi <-> cellular,
             // new default network). Capability updates on the same network must not tear the core down.
             if (previous != null && previous != network) {
+                onNetworkChanged()
                 scheduleHandover(network)
             }
         }

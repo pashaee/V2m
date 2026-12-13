@@ -30,7 +30,21 @@ object CoreConfigManager {
     @Volatile
     private var initConfigCacheWithTun: String? = null
 
-    private const val DNS_PIN_PREFIX = "dns_pin_"
+    // C2/C3: captured at the start of a config build so pin keys and tuned values follow the running network.
+    @Volatile
+    private var buildNetworkKey: String = NetworkIdentity.UNKNOWN
+
+    @Volatile
+    private var buildMtuHint: Int? = null
+
+    private val tunedForBuild: Map<TuningPolicy.Param, String>
+        get() = NetworkTuningStore.valuesForBuild(buildNetworkKey, SettingsManager.getTuningMode())
+
+    private fun mtuForBuild(base: Int): Int {
+        if (!SettingsManager.isAdaptiveTuningEnabled()) return base
+        val tuned = tunedForBuild[TuningPolicy.Param.MTU]?.toIntOrNull() ?: return base
+        return MtuProbePolicy.clampToHint(tuned, buildMtuHint)
+    }
 
     private val IPV4_REGEX = Regex("""^(\d{1,3}\.){3}\d{1,3}$""")
 
@@ -676,6 +690,9 @@ object CoreConfigManager {
      */
     private fun buildUnifiedConfig(configContext: CoreConfigContext): V2rayConfig {
         require(configContext.resolvedOutbounds.isNotEmpty()) { "resolvedOutbounds must not be empty for a non-CUSTOM context" }
+        buildNetworkKey = NetworkEnvironment.currentKey(configContext.context)
+        buildMtuHint = NetworkEnvironment.linkMtuHint(configContext.context)
+        TuningOverlay.values = tunedForBuild
         val primaryResolvedOutbound = configContext.resolvedOutbounds.first()
 
         val v2rayConfig = initV2rayConfig(configContext)
@@ -1078,7 +1095,7 @@ object CoreConfigManager {
 
         if (needTun()) {
             val inboundTun = v2rayConfig.inbounds.firstOrNull { e -> e.tag == "tun" }
-            inboundTun?.settings?.mtu = SettingsManager.getVpnMtu()
+            inboundTun?.settings?.mtu = mtuForBuild(SettingsManager.getVpnMtu())
             inboundTun?.sniffing = inbound1.sniffing
         }
     }
@@ -1096,10 +1113,13 @@ object CoreConfigManager {
      * Fake DNS only works when the DNS module itself is enabled; sniffing and the DNS module must agree,
      * otherwise `destOverride` advertises a `fakedns` sniffer with no pool behind it.
      */
-    private fun isFakeDnsActive(): Boolean =
-        MmkvManager.decodeSettingsBool(AppConfig.PREF_LOCAL_DNS_ENABLED) == true &&
-                MmkvManager.decodeSettingsBool(AppConfig.PREF_FAKE_DNS_ENABLED) == true
-
+    private fun isFakeDnsActive(): Boolean {
+        val local = MmkvManager.decodeSettingsBool(AppConfig.PREF_LOCAL_DNS_ENABLED) == true
+        val user = MmkvManager.decodeSettingsBool(AppConfig.PREF_FAKE_DNS_ENABLED) == true
+        val tuned = SettingsManager.isAdaptiveTuningEnabled() &&
+                tunedForBuild[TuningPolicy.Param.FAKE_DNS] == "true"
+        return FakeDnsPolicy.isActive(local, user, tuned)
+    }
     /**
      * Configure local DNS inbounds, outbounds, and routing rules.
      */
@@ -1228,7 +1248,16 @@ object CoreConfigManager {
     private fun applyConnIdle(v2rayConfig: V2rayConfig) {
         val policy = v2rayConfig.policy ?: return
         val level = policy.levels["8"] ?: policy.levels.values.firstOrNull() ?: return
-        level.connIdle = MmkvManager.decodeSettingsInt(AppConfig.PREF_CONN_IDLE, 300).coerceIn(30, 3600)
+        val tunedConnIdle = if (SettingsManager.isAdaptiveTuningEnabled()) {
+            tunedForBuild[TuningPolicy.Param.CONN_IDLE]?.toIntOrNull()
+        } else null
+        level.connIdle = (tunedConnIdle
+            ?: MmkvManager.decodeSettingsInt(AppConfig.PREF_CONN_IDLE, 300)).coerceIn(30, 3600)
+        if (SettingsManager.isAdaptiveTuningEnabled()) {
+            tunedForBuild[TuningPolicy.Param.HANDSHAKE_TIMEOUT]?.toIntOrNull()?.let {
+                level.handshake = it.coerceIn(4, 60)
+            }
+        }
     }
 
     /**
@@ -1434,7 +1463,7 @@ object CoreConfigManager {
         if (validated.isNotEmpty()) {
             runCatching {
                 MmkvManager.encodeSettings(
-                    DNS_PIN_PREFIX + domain,
+                    DnsPinStore.pinKey(buildNetworkKey, domain),
                     DnsPinCache.encode(validated, System.currentTimeMillis()),
                 )
             }
@@ -1442,7 +1471,7 @@ object CoreConfigManager {
         }
 
         val cached = DnsPinCache.decode(
-            MmkvManager.decodeSettingsString(DNS_PIN_PREFIX + domain),
+            MmkvManager.decodeSettingsString(DnsPinStore.pinKey(buildNetworkKey, domain)),
             System.currentTimeMillis(),
         )
         if (cached != null) {
@@ -1610,23 +1639,9 @@ object CoreConfigManager {
      * 2. The QUIC (UDP/443) policy: proxy (default), block (force TCP) or direct.
      */
     private fun appendTelegramPreRules(v2rayConfig: V2rayConfig) {
-        if (MmkvManager.decodeSettingsBool(AppConfig.PREF_TELEGRAM_ROUTING, true)) {
-            // Two rules on purpose: a replaced geoip.dat without the TELEGRAM category must not be able to
-            // take the explicit CIDR rule down with it (that would send Telegram back to a direct connection,
-            // i.e. "Connecting" forever on Iranian mobile networks).
-            v2rayConfig.routing.rules.add(
-                V2rayConfig.RoutingBean.RulesBean(
-                    ip = arrayListOf("geoip:telegram"),
-                    outboundTag = AppConfig.TAG_PROXY,
-                )
-            )
-            v2rayConfig.routing.rules.add(
-                V2rayConfig.RoutingBean.RulesBean(
-                    ip = ArrayList(AppConfig.TELEGRAM_CIDRS),
-                    outboundTag = AppConfig.TAG_PROXY,
-                )
-            )
-        }
+        // C2: Telegram (IP) + Instagram/Meta (domain) both go to the selected proxy, never Aether/direct.
+        val telegramEnabled = MmkvManager.decodeSettingsBool(AppConfig.PREF_TELEGRAM_ROUTING, true)
+        v2rayConfig.routing.rules.addAll(RoutingPreRules.preRules(telegramEnabled))
     }
 
     /**
@@ -1642,55 +1657,27 @@ object CoreConfigManager {
                 resolved.profile.security
             )
         }
-        // W3 / Aether policy: the Aether listener is a TCP SOCKS proxy, so *no* UDP may enter it (QUIC, DNS-over-UDP
-        // or Telegram voice). This is a blanket block, not the CF-only QUIC rule.
+        // W3 / Aether policy: the Aether listener is a TCP SOCKS proxy, so no UDP may enter it.
         val aetherActive = AetherRoutingPolicy.isAetherActive(
             configContext.resolvedOutbounds.map { it.profile.configType }
         )
         if (AetherRoutingPolicy.guards(aetherActive).blockAllUdp) {
-            v2rayConfig.routing.rules.add(
-                V2rayConfig.RoutingBean.RulesBean(
-                    network = "udp",
-                    outboundTag = AppConfig.TAG_BLOCKED,
-                )
-            )
-            LogUtil.i(
-                AppConfig.TAG,
-                "Aether is active: all UDP is blocked (the Aether listener carries TCP only)"
-            )
+            v2rayConfig.routing.rules.addAll(RoutingPreRules.tailRules(true, QuicRoutingPolicy.Action.PROXY, false))
+            LogUtil.i(AppConfig.TAG, "Aether is active: all UDP is blocked (the Aether listener carries TCP only)")
             return
         }
         val userPolicy = MmkvManager.decodeSettingsString(AppConfig.PREF_QUIC_POLICY)
         val action = QuicRoutingPolicy.actionFor(userPolicy, cloudflareProfile)
         if (QuicRoutingPolicy.isExplicitOverride(userPolicy, cloudflareProfile)) {
-            LogUtil.w(
-                AppConfig.TAG,
-                "QUIC/UDP-443: the user override '$userPolicy' wins over the CF default (block)"
-            )
+            LogUtil.w(AppConfig.TAG, "QUIC/UDP-443: the user override '$userPolicy' wins over the CF default (block)")
         }
-        QuicRoutingPolicy.ruleFor(action)?.let { v2rayConfig.routing.rules.add(it) }
+        val blockIpv6 = MmkvManager.decodeSettingsBool(AppConfig.PREF_IPV6_ENABLED) != true &&
+                MmkvManager.decodeSettingsBool(AppConfig.PREF_BLOCK_IPV6_WHEN_DISABLED, true)
+        v2rayConfig.routing.rules.addAll(RoutingPreRules.tailRules(false, action, blockIpv6))
         if (cloudflareProfile && action == QuicRoutingPolicy.Action.BLOCK) {
-            LogUtil.i(
-                AppConfig.TAG,
-                "QUIC/UDP-443: blocked for the CF profile; Instagram/Facebook fall back to TCP/TLS"
-            )
-        }
-
-        // IPv6 off: the interface still routes ::/0 into the tunnel (see VpnRoutePlan). Drop it here so the
-        // core never tries to forward a family the user disabled - the drop is then visible in the core log.
-        if (MmkvManager.decodeSettingsBool(AppConfig.PREF_IPV6_ENABLED) != true &&
-            MmkvManager.decodeSettingsBool(AppConfig.PREF_BLOCK_IPV6_WHEN_DISABLED, true)
-        ) {
-            v2rayConfig.routing.rules.add(
-                V2rayConfig.RoutingBean.RulesBean(
-                    network = "tcp,udp",
-                    ip = arrayListOf("::/0"),
-                    outboundTag = AppConfig.TAG_BLOCKED,
-                )
-            )
+            LogUtil.i(AppConfig.TAG, "QUIC/UDP-443: blocked for the CF profile; Instagram/Facebook fall back to TCP/TLS")
         }
     }
-
     /**
      * True for RFC1918 / loopback / link-local / multicast destinations.
      */
