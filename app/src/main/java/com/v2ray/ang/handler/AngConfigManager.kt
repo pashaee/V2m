@@ -6,6 +6,8 @@ import android.text.TextUtils
 import com.v2ray.ang.AppConfig
 import com.v2ray.ang.core.CoreConfigManager
 import com.v2ray.ang.core.CoreServiceManager
+import com.v2ray.ang.core.ImportDedupe
+import com.v2ray.ang.core.ImportDedupePlanner
 import com.v2ray.ang.core.SubscriptionFetchPolicy
 import com.v2ray.ang.dto.SubscriptionUpdateResult
 import com.v2ray.ang.dto.UrlContentRequest
@@ -32,6 +34,28 @@ import com.v2ray.ang.util.Utils
 import java.net.URI
 
 object AngConfigManager {
+
+    /**
+     * ME-02: identity fingerprint used by the import de-duplication.
+     *
+     * Returns `null` for a profile that cannot be compared safely (custom JSON, or a missing endpoint): those
+     * keep the legacy random id so two different raw configs are never collapsed into one row.
+     */
+    private fun fingerprintOf(profile: ProfileItem): ImportDedupe.Fingerprint? {
+        if (profile.configType == EConfigType.CUSTOM) return null
+        if (profile.server.isNullOrBlank() || profile.serverPort.isNullOrBlank()) return null
+        return ImportDedupe.fingerprint(
+            configType = profile.configType.name,
+            server = profile.server,
+            port = profile.serverPort,
+            network = profile.network,
+            security = profile.security,
+            sniOrHost = profile.sni ?: profile.host,
+            path = profile.path ?: profile.serviceName ?: profile.xhttpMode,
+            credential = profile.password ?: profile.username ?: profile.publicKey ?: profile.secretKey,
+        )
+    }
+
 
     private data class ParsedProfile(
         val profile: ProfileItem,
@@ -295,9 +319,22 @@ object AngConfigManager {
     ) {
         val keyToProfile = linkedMapOf<String, ProfileItem>()
         val rawConfigs = mutableMapOf<String, String>()
+        // ME-02: a re-import of the same server must update the existing row instead of adding a duplicate.
+        // The comparison is content-based against the target group, so legacy random GUIDs are preserved and
+        // their SERVER_AFF / SERVER_RAW entries do not become orphaned.
+        val existing = MmkvManager.decodeServerList(subid).mapNotNull { guid ->
+            MmkvManager.decodeServerConfig(guid)?.let { profile ->
+                fingerprintOf(profile)?.let { ImportDedupe.Existing(guid, it) }
+            }
+        }
+        val keys = ImportDedupePlanner.plan(
+            incoming = configs.map { fingerprintOf(it.profile) },
+            existing = existing,
+            newId = { Utils.getUuid() },
+        )
 
-        configs.forEach { parsed ->
-            val key = Utils.getUuid()
+        configs.forEachIndexed { index, parsed ->
+            val key = keys[index]
             keyToProfile[key] = parsed.profile
             parsed.rawConfig?.let { raw -> rawConfigs[key] = raw }
         }
