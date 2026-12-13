@@ -60,7 +60,8 @@ internal object TuningPolicy {
         MUX_BULK("mux-xudp"),
         CONGESTION("congestion-bbr"),
         FAKE_DNS(null),
-        AETHER_MODE(null),
+        // AETHER_MODE is intentionally absent: Aether is user-triggered only (see AetherRoutingPolicy); the engine
+        // may never explore h2/h3 or spawn the Aether core.
     }
 
     /** The safe floor: works on a lossy, MTU-blackholed, DNS-poisoned, ICMP-filtered mobile network. */
@@ -74,7 +75,6 @@ internal object TuningPolicy {
         val muxBulk: Int = 0,
         val congestion: String = "cubic",
         val fakeDns: Boolean = false,
-        val aetherMode: String = "none",
     )
 
     data class Demoted(val value: String, val until: Long)
@@ -103,7 +103,6 @@ internal object TuningPolicy {
         Param.MUX_BULK -> listOf("2", "4")
         Param.CONGESTION -> listOf("bbr")
         Param.FAKE_DNS -> listOf("true")
-        Param.AETHER_MODE -> listOf("h2", "h3")
     }
 
     fun budgetPerHour(mode: Mode): Int = when (mode) {
@@ -125,7 +124,6 @@ internal object TuningPolicy {
         Param.MUX_BULK to baseline.muxBulk.toString(),
         Param.CONGESTION to baseline.congestion,
         Param.FAKE_DNS to baseline.fakeDns.toString(),
-        Param.AETHER_MODE to baseline.aetherMode,
     )
 
     /**

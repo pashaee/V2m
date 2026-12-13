@@ -53,8 +53,6 @@ class AdaptiveMatrixTest {
         TuningPolicy.Param.CONGESTION -> cell.lossPct <= 5
         // fakeDNS needs a working resolver, otherwise the app breaks.
         TuningPolicy.Param.FAKE_DNS -> cell.dnsOk
-        // MASQUE h3 needs UDP; without it only h2 can work.
-        TuningPolicy.Param.AETHER_MODE -> if (value == "h3") cell.udpOk else true
     }
 
     private fun simulate(cell: Cell): Outcome {
@@ -141,9 +139,7 @@ class AdaptiveMatrixTest {
         assertTrue(succeeds(Cell(0, 50, 1400, true, true, false), TuningPolicy.Param.MTU, "1400"))
         // fakeDNS must be refused when the resolver is poisoned.
         assertTrue(!succeeds(Cell(0, 50, 1500, true, dnsOk = false, false), TuningPolicy.Param.FAKE_DNS, "true"))
-        // h3 needs UDP; h2 does not.
-        assertTrue(!succeeds(Cell(0, 50, 1500, udpOk = false, true, false), TuningPolicy.Param.AETHER_MODE, "h3"))
-        assertTrue(succeeds(Cell(0, 50, 1500, udpOk = false, true, false), TuningPolicy.Param.AETHER_MODE, "h2"))
+        assertEquals(AdaptiveWatchdog.Signal.OK, AdaptiveWatchdog.evaluate(AdaptiveWatchdog.Metrics.HEALTHY).first)
     }
 
     @Test

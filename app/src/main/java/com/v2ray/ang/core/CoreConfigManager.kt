@@ -1263,7 +1263,21 @@ object CoreConfigManager {
             enableParallelQuery = if (servers.size > 1) true else null
         )
 
-        val dnsProxyBalancerTag = policyGroupBalancerTags[AppConfig.TAG_PROXY]
+        // W3 / Aether policy: while an Aether outbound is active, DNS must never be hijacked into it — its listener is
+        // a SOCKS proxy, so a query that enters it is silently dropped. Point the DNS module at the direct path.
+        // (Temporary limitation until a DNS-over-Aether design exists; recorded in the report.)
+        val aetherActive = AetherRoutingPolicy.isAetherActive(
+            configContext.resolvedOutbounds.map { it.profile.configType }
+        )
+        val dnsTargetTag = AetherRoutingPolicy.dnsOutboundTag(
+            aetherActive,
+            AppConfig.TAG_PROXY,
+            AppConfig.TAG_DIRECT
+        )
+        val dnsProxyBalancerTag = if (aetherActive) null else policyGroupBalancerTags[AppConfig.TAG_PROXY]
+        if (aetherActive) {
+            LogUtil.i(AppConfig.TAG, "Aether is active: DNS goes direct and never into the Aether listener")
+        }
 
         // Force all internal DNS module traffic through proxy (highest priority)
         if (dnsProxyBalancerTag != null) {
@@ -1279,7 +1293,7 @@ object CoreConfigManager {
             v2rayConfig.routing.rules.add(
                 0,
                 V2rayConfig.RoutingBean.RulesBean(
-                    outboundTag = AppConfig.TAG_PROXY,
+                    outboundTag = dnsTargetTag,
                     inboundTag = arrayListOf(AppConfig.TAG_DNS),
                     domain = null
                 )
@@ -1304,7 +1318,7 @@ object CoreConfigManager {
                     0,
                     V2rayConfig.RoutingBean.RulesBean(
                         port = "53",
-                        outboundTag = AppConfig.TAG_PROXY,
+                        outboundTag = dnsTargetTag,
                         domain = null
                     )
                 )
@@ -1605,6 +1619,24 @@ object CoreConfigManager {
                 resolved.profile.network,
                 resolved.profile.security
             )
+        }
+        // W3 / Aether policy: the Aether listener is a TCP SOCKS proxy, so *no* UDP may enter it (QUIC, DNS-over-UDP
+        // or Telegram voice). This is a blanket block, not the CF-only QUIC rule.
+        val aetherActive = AetherRoutingPolicy.isAetherActive(
+            configContext.resolvedOutbounds.map { it.profile.configType }
+        )
+        if (AetherRoutingPolicy.guards(aetherActive).blockAllUdp) {
+            v2rayConfig.routing.rules.add(
+                V2rayConfig.RoutingBean.RulesBean(
+                    network = "udp",
+                    outboundTag = AppConfig.TAG_BLOCKED,
+                )
+            )
+            LogUtil.i(
+                AppConfig.TAG,
+                "Aether is active: all UDP is blocked (the Aether listener carries TCP only)"
+            )
+            return
         }
         val userPolicy = MmkvManager.decodeSettingsString(AppConfig.PREF_QUIC_POLICY)
         val action = QuicRoutingPolicy.actionFor(userPolicy, cloudflareProfile)
