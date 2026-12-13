@@ -37,8 +37,29 @@ class AetherDnsUdpGuardTest {
     }
 
     @Test
+    fun theTwoRoutingStatesAreDistinctAndOrdered() {
+        // State 1: a CF profile, not Aether -> the QUIC/UDP-443 block is emitted, and no blanket UDP block exists.
+        val cfProfile = listOf<String?>("tls")
+        assertTrue(TransportInvariantPolicy.isCloudflareProfile("ws", cfProfile.first()))
+        assertTrue(QuicRoutingPolicy.actionFor(null, cloudflareProfile = true) == QuicRoutingPolicy.Action.BLOCK)
+        assertFalse(AetherRoutingPolicy.guards(aetherActive = false).blockAllUdp)
+
+        // State 2: an Aether outbound -> the blanket UDP block wins, and `appendQuicAndIpv6Rules` returns before the
+        // CF rule can be added twice (the early return is in the builder; here we pin the guard that drives it).
+        assertTrue(AetherRoutingPolicy.guards(aetherActive = true).blockAllUdp)
+    }
+
+    @Test
     fun noAutomaticAetherTargetIsEverAllowed() {
         // Not a mode, not a fallback, not a ranking candidate - in any configuration.
         assertFalse(AetherRoutingPolicy.allowsAutomaticAetherTarget())
+    }
+
+    @Test
+    fun dnsTargetIsNonAetherInBothStates() {
+        // CF profile: DNS goes through the proxy (which is the CDN path, not Aether).
+        assertEquals("proxy", AetherRoutingPolicy.dnsOutboundTag(false, "proxy", "direct"))
+        // Aether profile: DNS must go direct.
+        assertEquals("direct", AetherRoutingPolicy.dnsOutboundTag(true, "proxy", "direct"))
     }
 }
