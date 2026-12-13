@@ -91,6 +91,16 @@ class MainActivity : HelperBaseComponentActivity() {
             if (restartService) LauncherManager.restartService(this)
         }
 
+    override fun onResume() {
+        super.onResume()
+        mainViewModel.onScreenResumed()
+    }
+
+    override fun onPause() {
+        mainViewModel.onScreenPaused()
+        super.onPause()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         mainViewModel.onAction(MainAction.Initialize)

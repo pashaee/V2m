@@ -5,6 +5,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.v2ray.ang.AppConfig
+import com.v2ray.ang.core.DaemonLivenessMonitor
+import com.v2ray.ang.core.DaemonLivenessPolicy
 import com.v2ray.ang.R
 import com.v2ray.ang.dto.ConnectionTestResult
 import com.v2ray.ang.dto.GroupMapItem
@@ -79,6 +81,13 @@ class MainViewModel(
 
     private val initialPageReady = CompletableDeferred<Unit>()
 
+    // ---------- Daemon liveness (ME-15) ----------
+    private val liveness = DaemonLivenessMonitor()
+    private var livenessJob: Job? = null
+
+    @Volatile
+    private var screenVisible = false
+
     // ---------- Service events ----------
     init {
         collectServiceEvents()
@@ -95,14 +104,27 @@ class MainViewModel(
 
     private fun handleServiceEvent(event: MainServiceEvent) {
         when (event) {
-            MainServiceEvent.StateRunning -> updateRunningState(true, clearTestingText = false)
-            MainServiceEvent.StateNotRunning -> updateRunningState(false, clearTestingText = false)
+            MainServiceEvent.StateRunning -> {
+                liveness.onAlive()
+                // A periodic probe also answers "running"; do not reset an in-progress test/ping display.
+                if (!uiState.value.isRunning) {
+                    updateRunningState(true, clearTestingText = false)
+                }
+            }
+
+            MainServiceEvent.StateTransitional -> liveness.onTransitional()
+            MainServiceEvent.StateNotRunning -> {
+                liveness.onStopped()
+                updateRunningState(false, clearTestingText = false)
+            }
             MainServiceEvent.StateStartSuccess -> {
+                liveness.onAlive()
                 toastSuccess(R.string.toast_services_success)
                 updateRunningState(true)
             }
 
             is MainServiceEvent.StateStartFailure -> {
+                liveness.onStopped()
                 val reason = event.reason.trim()
                 if (reason.isEmpty()) {
                     toastError(R.string.toast_services_failure)
@@ -112,7 +134,17 @@ class MainViewModel(
                 updateRunningState(false)
             }
 
-            MainServiceEvent.StateStopSuccess -> updateRunningState(false)
+            MainServiceEvent.StateStopSuccess -> {
+                liveness.onStopped()
+                updateRunningState(false)
+            }
+            is MainServiceEvent.DnsHijackSkipped -> {
+                // ME-18: the daemon skipped the local DNS hijack; keep the notice visible until dismissed.
+                if (event.message.isNotBlank()) {
+                    _uiState.update { it.copy(runtimeNotice = event.message) }
+                }
+            }
+
             is MainServiceEvent.MeasureDelayResult -> {
                 _uiState.update { it.copy(status = MainStatus.ConnectionTest(event.result)) }
             }
@@ -208,6 +240,7 @@ class MainViewModel(
                 _uiState.update { it.copy(shareQRCodeBitmap = bitmap) }
             }
 
+            MainAction.DismissRuntimeNotice -> dismissRuntimeNotice()
             MainAction.DismissQRCodeDialog -> {
                 _uiState.update { it.copy(shareQRCodeBitmap = null) }
             }
@@ -797,11 +830,67 @@ class MainViewModel(
         }
     }
 
+    // ---------- Daemon liveness (ME-15) ----------
+
+    /**
+     * Called from `Activity.onResume`: re-register immediately and keep a bounded probe cadence while the
+     * screen is visible. The reply is classified by [DaemonLivenessPolicy] through [DaemonLivenessMonitor], so
+     * a legitimate STARTING/RELOADING handover (HI-10) never flickers the UI to "disconnected".
+     */
+    fun onScreenResumed() {
+        screenVisible = true
+        // ME-18: a notice persisted by the daemon (separate process) is picked up on resume.
+        dataSource.getRuntimeNotice()?.takeIf { it.isNotBlank() }?.let { notice ->
+            _uiState.update { if (it.runtimeNotice == notice) it else it.copy(runtimeNotice = notice) }
+        }
+        livenessJob?.cancel()
+        livenessJob = viewModelScope.launch(ioDispatcher) { runLivenessLoop() }
+    }
+
+    fun onScreenPaused() {
+        screenVisible = false
+    }
+
+    private suspend fun runLivenessLoop() {
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            if (liveness.shouldStopProbing(screenVisible)) return
+            dataSource.sendMsg2Service(AppConfig.MSG_REGISTER_CLIENT, "")
+            liveness.onProbeSent()
+            // Bounded reply window: no answer in this window is "disconnected", not "starting".
+            delay(DaemonLivenessPolicy.PROBE_TIMEOUT_MS)
+            applyLivenessStatus(liveness.status())
+            if (liveness.shouldStopProbing(screenVisible)) return
+            // Visible: keep within the <=5s death-detection budget. Hidden: bounded 1s->30s backoff.
+            val delayMs = if (screenVisible) {
+                DaemonLivenessPolicy.nextReprobeDelayMs(0)
+            } else {
+                liveness.nextReprobeDelayMs()
+            }
+            delay(delayMs)
+        }
+    }
+
+    private fun applyLivenessStatus(status: DaemonLivenessPolicy.Status) {
+        val state = uiState.value
+        when (status) {
+            DaemonLivenessPolicy.Status.CONNECTED -> if (!state.isRunning) updateRunningState(true)
+            DaemonLivenessPolicy.Status.DISCONNECTED -> if (state.isRunning) updateRunningState(false)
+            DaemonLivenessPolicy.Status.TRANSITIONAL -> Unit
+        }
+    }
+
+    private fun dismissRuntimeNotice() {
+        dataSource.clearRuntimeNotice()
+        _uiState.update { it.copy(runtimeNotice = null) }
+    }
+
     override fun onCleared() {
         setupGroupJob?.cancel()
         preloadJob?.cancel()
         selectedGroupLoadJob?.cancel()
         reloadJob?.cancel()
+        livenessJob?.cancel()
         filterJob?.cancel()
         cancelAllPing()
         dataSource.close()

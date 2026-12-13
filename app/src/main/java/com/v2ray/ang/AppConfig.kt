@@ -27,6 +27,9 @@ object AppConfig {
     const val PREF_BYPASS_APPS = "pref_bypass_apps"
     const val PREF_LOCAL_DNS_ENABLED = "pref_local_dns_enabled"
     const val PREF_FAKE_DNS_ENABLED = "pref_fake_dns_enabled"
+
+    /** ME-18: the runtime notice shown when the local DNS hijack had to be skipped. */
+    const val PREF_DNS_HIJACK_SKIPPED = "pref_dns_hijack_skipped"
     const val PREF_APPEND_HTTP_PROXY = "pref_append_http_proxy"
     const val PREF_LOCAL_DNS_PORT = "pref_local_dns_port"
     const val PREF_VPN_DNS = "pref_vpn_dns"
@@ -288,6 +291,9 @@ object AppConfig {
     const val MSG_REGISTER_CLIENT = 1
     const val MSG_STATE_RUNNING = 11
     const val MSG_STATE_NOT_RUNNING = 12
+
+    /** ME-18: the daemon skipped the local DNS hijack (resolver could not be pinned). */
+    const val MSG_DNS_HIJACK_SKIPPED = 13
     const val MSG_UNREGISTER_CLIENT = 2
     const val MSG_STATE_START = 3
     const val MSG_STATE_START_SUCCESS = 31

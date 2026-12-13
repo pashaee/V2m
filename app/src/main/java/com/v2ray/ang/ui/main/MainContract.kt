@@ -26,6 +26,8 @@ data class MainUiState(
     val locateTarget: LocateTarget? = null,
     val confirmRemove: Boolean = false,
     val doubleColumnDisplay: Boolean = false,
+    /** ME-18: a runtime banner (e.g. "local DNS hijack skipped"), or null. */
+    val runtimeNotice: String? = null,
     val shareQRCodeBitmap: android.graphics.Bitmap? = null
 )
 
@@ -63,6 +65,7 @@ sealed interface MainAction {
     data class ShareClipboard(val guid: String) : MainAction
     data class ShareFullContent(val guid: String) : MainAction
     data object DismissQRCodeDialog : MainAction
+    data object DismissRuntimeNotice : MainAction
 
     data class ImportBatchConfig(val configText: String) : MainAction
 

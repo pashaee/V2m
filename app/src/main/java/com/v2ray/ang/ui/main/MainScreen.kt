@@ -518,6 +518,16 @@ fun MainScreen(
                         .padding(top = 24.dp, start = 24.dp, end = 72.dp)
                 )
 
+                uiState.runtimeNotice?.let { notice ->
+                    RuntimeNoticeBanner(
+                        text = notice,
+                        onDismiss = { onAction(MainAction.DismissRuntimeNotice) },
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 96.dp, start = 16.dp, end = 16.dp)
+                    )
+                }
+
                 CenterMagicButton(
                     isRunning = isRunning,
                     modifier = Modifier.align(Alignment.Center),
@@ -653,6 +663,37 @@ fun MainScreen(
                 }
             }
         }
+    }
+}
+
+/**
+ * ME-18: a small, dismissible runtime banner (e.g. the local DNS hijack was skipped). Tap clears it.
+ */
+@Composable
+private fun RuntimeNoticeBanner(
+    text: String,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xFF3A2A00))
+            .border(1.dp, Color(0xFFC6F044), RoundedCornerShape(12.dp))
+            .clickable { onDismiss() }
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+    ) {
+        Text(
+            text = "Notice",
+            color = Color(0xFFC6F044),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(text = text, color = Color.White, fontSize = 12.sp)
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(text = "Tap to dismiss", color = Color(0xFFB0B0B0), fontSize = 10.sp)
     }
 }
 

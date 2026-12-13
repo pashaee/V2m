@@ -25,6 +25,10 @@ interface MainDataSource : Closeable {
     fun getString(resId: Int): String
     fun getString(resId: Int, vararg formatArgs: Any): String
 
+    /** ME-18: a persisted runtime notice (e.g. the DNS hijack was skipped), or null. */
+    fun getRuntimeNotice(): String?
+    fun clearRuntimeNotice()
+
     fun getSubscriptions(): List<SubscriptionCache>
     fun getSubscriptionItem(id: String): SubscriptionItem?
 

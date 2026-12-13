@@ -7,6 +7,7 @@ import android.content.IntentFilter
 import com.v2ray.ang.AngApplication
 import com.v2ray.ang.AppConfig
 import com.v2ray.ang.R
+import com.v2ray.ang.core.HijackSkipNotifier
 import com.v2ray.ang.dto.ConnectionTestResult
 import com.v2ray.ang.dto.SubscriptionUpdateResult
 import com.v2ray.ang.dto.TestResultMessage
@@ -52,7 +53,19 @@ class MainRepository(
             val safeIntent = intent ?: return
             val event = when (safeIntent.getIntExtra("key", 0)) {
                 AppConfig.MSG_STATE_RUNNING -> MainServiceEvent.StateRunning
-                AppConfig.MSG_STATE_NOT_RUNNING -> MainServiceEvent.StateNotRunning
+                AppConfig.MSG_STATE_NOT_RUNNING -> {
+                    // ME-15: the reply carries the lifecycle phase; a deliberate handover is not a disconnect.
+                    val phase = safeIntent.getStringExtra("content").orEmpty()
+                    if (phase == "STARTING" || phase == "RELOADING" || phase == "STOPPING") {
+                        MainServiceEvent.StateTransitional
+                    } else {
+                        MainServiceEvent.StateNotRunning
+                    }
+                }
+
+                AppConfig.MSG_DNS_HIJACK_SKIPPED -> MainServiceEvent.DnsHijackSkipped(
+                    safeIntent.getStringExtra("content").orEmpty()
+                )
                 AppConfig.MSG_STATE_START_SUCCESS -> MainServiceEvent.StateStartSuccess
                 AppConfig.MSG_STATE_START_FAILURE -> MainServiceEvent.StateStartFailure(
                     safeIntent.getStringExtra("content").orEmpty()
@@ -127,6 +140,10 @@ class MainRepository(
 
     override fun getString(resId: Int, vararg formatArgs: Any): String =
         localizedContext.getString(resId, *formatArgs)
+
+    override fun getRuntimeNotice(): String? = HijackSkipNotifier.current()
+
+    override fun clearRuntimeNotice() = HijackSkipNotifier.clear()
 
     override fun getSubscriptions(): List<SubscriptionCache> {
         val result = mutableListOf<SubscriptionCache>()

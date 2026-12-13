@@ -5,6 +5,15 @@ import com.v2ray.ang.dto.ConnectionTestResult
 sealed class MainServiceEvent {
     data object StateRunning : MainServiceEvent()
     data object StateNotRunning : MainServiceEvent()
+
+    /**
+     * ME-15: the daemon answered while in a deliberate STARTING/RELOADING/STOPPING phase (HI-10).
+     * This must never be treated as a disconnect.
+     */
+    data object StateTransitional : MainServiceEvent()
+
+    /** ME-18: the local DNS hijack was skipped; surface it as a runtime banner. */
+    data class DnsHijackSkipped(val message: String) : MainServiceEvent()
     data object StateStartSuccess : MainServiceEvent()
 
     /**

@@ -16,6 +16,7 @@ import com.v2ray.ang.enums.EConfigType
 import com.v2ray.ang.extension.isNotNullEmpty
 import com.v2ray.ang.handler.MmkvManager
 import com.v2ray.ang.handler.SettingsManager
+import com.v2ray.ang.helper.MessageHelper
 import com.v2ray.ang.util.HttpUtil
 import com.v2ray.ang.util.JsonUtil
 import com.v2ray.ang.util.LogUtil
@@ -708,6 +709,7 @@ object CoreConfigManager {
         val dnsPlan = buildDnsBootstrapPlan()
         configureDns(configContext, v2rayConfig, policyGroupBalancerTags, dnsPlan)
         configureLocalDns(configContext, v2rayConfig, allowHijack = dnsPlan.unresolvedHosts.isEmpty())
+        publishHijackSkipNoticeIfNeeded(configContext, dnsPlan)
         configureRootModeDns(v2rayConfig)
 
         if (primaryResolvedOutbound.resolvedType == CoreResolvedType.POLICYGROUP) {
@@ -1171,6 +1173,26 @@ object CoreConfigManager {
     /**
      * Hijack port-53 in root mode to the core's DNS module.
      */
+    /**
+     * ME-18: when a resolver host cannot be pinned the local DNS hijack is skipped. The user must see that
+     * (the DNS path is different), not just a log line, so the reason is persisted and broadcast for the banner.
+     */
+    private fun publishHijackSkipNoticeIfNeeded(
+        configContext: CoreConfigContext,
+        dnsPlan: DnsBootstrapPolicy.Plan,
+    ) {
+        if (MmkvManager.decodeSettingsBool(AppConfig.PREF_LOCAL_DNS_ENABLED) != true) return
+        if (dnsPlan.unresolvedHosts.isEmpty()) {
+            // The resolver is pinnable again; do not leave a stale banner behind.
+            if (HijackSkipNotifier.current() != null) HijackSkipNotifier.clear()
+            return
+        }
+        val message = HijackSkipNotifier.messageFor(dnsPlan.unresolvedHosts)
+        HijackSkipNotifier.publish(message)
+        MessageHelper.sendMsg2UI(configContext.context, AppConfig.MSG_DNS_HIJACK_SKIPPED, message)
+        LogUtil.w(AppConfig.TAG, message)
+    }
+
     private fun configureRootModeDns(v2rayConfig: V2rayConfig) {
         if (!SettingsManager.isRootMode()) return
 
