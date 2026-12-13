@@ -1,4 +1,4 @@
-package com.v2ray.ang.util
+﻿package com.v2ray.ang.util
 
 import android.content.BroadcastReceiver
 import android.content.ClipData
@@ -15,6 +15,7 @@ import android.webkit.URLUtil
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import com.v2ray.ang.AppConfig
+import com.v2ray.ang.core.SubscriptionUrlClassifier
 import com.v2ray.ang.AppConfig.LOOPBACK
 import com.v2ray.ang.BuildConfig
 import java.io.IOException
@@ -433,23 +434,14 @@ object Utils {
     fun isValidSubUrl(value: String?): Boolean {
         if (value.isNullOrEmpty()) return false
 
-        try {
-            if (URLUtil.isHttpsUrl(value)) return true
-            if (URLUtil.isHttpUrl(value)) {
-                if (value.contains(LOOPBACK)) return true
-
-                //Check private ip address
-                val uri = URI(fixIllegalUrl(value))
-                if (isIpAddress(uri.host)) {
-                    AppConfig.PRIVATE_IP_LIST.forEach {
-                        if (isIpInCidr(uri.host, it)) return true
-                    }
-                }
-            }
+        // W1/ME-03: one pure rule for every caller. `URLUtil` rejected bracketed IPv6 literals, so a LAN
+        // subscription on an IPv6 ULA was unusable; the classifier parses the authority itself.
+        return try {
+            SubscriptionUrlClassifier.isAcceptableSubscriptionUrl(value)
         } catch (e: Exception) {
             LogUtil.e(AppConfig.TAG, "Failed to validate subscription URL", e)
+            false
         }
-        return false
     }
 
     /**

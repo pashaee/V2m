@@ -97,4 +97,20 @@ internal object SubscriptionUrlClassifier {
         if (!Utils.isIpAddress(host)) return false
         return Utils.isPrivateAddress(host)
     }
+
+    /**
+     * The subscription-URL acceptance rule (W1/ME-03), replacing the `android.util.Patterns`-based check.
+     *
+     * Semantics kept from the old implementation: **https anywhere**, `http` only for a loopback or LAN host (a
+     * local resolver / a subscription server on the same network) — and now an IPv6 ULA such as `[fd00::1]` counts
+     * as LAN instead of being rejected because `Patterns.WEB_URL` did not understand the brackets.
+     */
+    fun isAcceptableSubscriptionUrl(raw: String?): Boolean {
+        val parsed = parse(raw) ?: return false
+        if (parsed.scheme == "https") return true
+        if (parsed.host == LOOPBACK_HOST || parsed.host == "localhost" || parsed.host == "::1") return true
+        return isPrivateHost(raw)
+    }
+
+    private const val LOOPBACK_HOST = "127.0.0.1"
 }
