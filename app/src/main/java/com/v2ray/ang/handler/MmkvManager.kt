@@ -17,6 +17,9 @@ import com.v2ray.ang.AppConfig.PREF_IS_BOOTED
 import com.v2ray.ang.AppConfig.PREF_ROUTING_RULESET
 import com.v2ray.ang.AppConfig.TAG
 import com.v2ray.ang.BuildConfig
+import com.v2ray.ang.core.MmkvRecoveryDecider
+import com.v2ray.ang.core.MmkvRecoveryPolicy
+import com.v2ray.ang.core.RecoveryNotifier
 import com.v2ray.ang.dto.entities.AssetUrlCache
 import com.v2ray.ang.dto.entities.AssetUrlItem
 import com.v2ray.ang.dto.entities.ProfileItem
@@ -173,9 +176,40 @@ object MmkvManager {
         )
     }
 
+    /**
+     * Turns an MMKV corruption callback into a recovery strategy (ME-06).
+     *
+     * `PROFILE`/`SUB` data is user-authored and irreplaceable: discarding keeps the file untouched (MMKV drops its
+     * in-memory view) and the user is told once. `ASSET`/`SETTINGS` can be rebuilt, so they recover. The tuning cache
+     * lives in the settings store and is simply lost, which is safe by design (the engine starts again from the
+     * conservative baseline).
+     */
     private fun recoverFromStorageError(mmapID: String, error: String): MMKVRecoverStrategic {
-        Log.e(TAG, "MMKV $error failed for $mmapID; attempting data recovery")
-        return MMKVRecoverStrategic.OnErrorRecover
+        val action = try {
+            MmkvRecoveryDecider.decide(mmapID, MmkvRecoveryDecider.failureFor(error))
+        } catch (e: Exception) {
+            Log.e(TAG, "MMKV $error failed for $mmapID; falling back to discard", e)
+            return MMKVRecoverStrategic.OnErrorDiscard
+        }
+
+        if (action.notifyUser) {
+            RecoveryNotifier.publish(MmkvRecoveryPolicy.userMessage(MmkvRecoveryDecider.storeFor(mmapID)))
+        }
+        if (action.resetTuning) {
+            Log.w(TAG, "MMKV: learned tuning values are gone; the engine restarts conservative")
+        }
+        Log.e(
+            TAG,
+            "MMKV $error failed for $mmapID; strategy=${
+                if (MmkvRecoveryDecider.mustDiscard(mmapID, MmkvRecoveryDecider.failureFor(error))) "discard" else "recover"
+            } (store=${MmkvRecoveryDecider.storeFor(mmapID)})"
+        )
+        // neverWriteTruncatedView: a failed read is never handed to the caller as if it were data.
+        return if (MmkvRecoveryDecider.mustDiscard(mmapID, MmkvRecoveryDecider.failureFor(error))) {
+            MMKVRecoverStrategic.OnErrorDiscard
+        } else {
+            MMKVRecoverStrategic.OnErrorRecover
+        }
     }
 
     //region Server
