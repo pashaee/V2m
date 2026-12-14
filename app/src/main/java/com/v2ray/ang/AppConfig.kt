@@ -1,5 +1,7 @@
 package com.v2ray.ang
 
+import com.v2ray.ang.core.decodeDecoyPointer
+
 
 object AppConfig {
 
@@ -429,8 +431,13 @@ object AppConfig {
      * The owner changes the target in the DNS panel (Cloudflare: CNAME, proxy **off**, TTL 60–300 s) and the
      * app follows it without an update. The pointer itself is never used as the decoy; only its validated
      * CNAME target is (see [com.v2ray.ang.core.DecoySniResolver]).
+     *
+     * DECOY-OBF: the name is stored encoded ([com.v2ray.ang.core.DecoyPointerObf], an `IntArray` plus a rolling
+     * key), so no source file, resource or APK string table carries it literally. [decodeDecoyPointer] is the
+     * only way back; the lazy delegate decodes once per process and every consumer still receives the same
+     * string as before, so the resolve/cache/fallback logic is untouched.
      */
-    const val DECOY_POINTER_DOMAIN = "sni.v2masters.ru"
+    val DECOY_POINTER_DOMAIN: String by lazy { decodeDecoyPointer() }
 
     /**
      * DECOY-PTR: resolvers tried **in order** (Iranian first, global last).

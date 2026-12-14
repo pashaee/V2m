@@ -10,10 +10,13 @@ import java.net.InetAddress
  * DECOY-PTR phase: the decoy SNI is the **CNAME target** of the owner-controlled pointer domain
  * [AppConfig.DECOY_POINTER_DOMAIN], not a constant and not the pointer itself.
  *
- * The owner points `sni.v2masters.ru` at the currently allowed camouflage domain with a plain CNAME and the
+ * The owner points the pointer at the currently allowed camouflage domain with a plain CNAME and the
  * Cloudflare proxy **off** (a proxied record is flattened to A records and carries no CNAME, so there is
  * nothing to follow). Changing the target in the panel is enough; the app picks the new one up on the next
  * cache miss, without an update.
+ *
+ * DECOY-OBF: the pointer name itself is never spelled out here or anywhere else in the tree; it is decoded
+ * from an encoded constant (see [DecoyPointerObf]) at runtime.
  *
  * Invariants of this seam:
  * 1. **Direct and before the tunnel.** The lookup is a plain UDP query to [AppConfig.DECOY_RESOLVERS] from the
@@ -199,9 +202,10 @@ internal object DecoySniResolver {
                 }
             }
         }
+        // Debug only, and only when the whole chain failed: the decoded pointer is never logged at info level.
         LogUtil.d(
             AppConfig.TAG,
-            "Decoy222: no usable CNAME target for ${AppConfig.DECOY_POINTER_DOMAIN} " +
+            "Decoy222: no usable CNAME target for ${decodeDecoyPointer()} " +
                 "(tried ${AppConfig.DECOY_RESOLVERS.size} resolvers)"
         )
         return null

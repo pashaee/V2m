@@ -256,8 +256,7 @@ object CoreOutboundBuilder {
             // The name itself is deliberately not logged; only the fact that the pointer did not answer.
             LogUtil.w(
                 AppConfig.TAG,
-                "Decoy222: ${AppConfig.DECOY_POINTER_DOMAIN} did not resolve to a usable CNAME target; " +
-                        "using the default decoy"
+                "Decoy222: the pointer did not resolve to a usable CNAME target; using the default decoy"
             )
         }
         val decoy = decoy222DecoyOrNull(resolved) ?: return
