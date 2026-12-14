@@ -94,6 +94,10 @@ internal data class AdaptiveSignals(
          *
          * `null` when bytes are flowing, or when this session never carried traffic (an idle phone is not a stall).
          * The threshold defaults to the watchdog's own [AdaptiveWatchdog.Thresholds.stalledMs], so the two agree.
+         *
+         * The caller decides *whether* a request is outstanding: [AdaptiveMetricsCollector] attaches this value only
+         * while the engine has a probe under observation (a deliberate reload just happened). Without that scope an
+         * idle-but-healthy phone would look stalled, which is the false positive this signal exists to avoid.
          */
         fun stallMs(
             now: Long,

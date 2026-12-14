@@ -137,6 +137,18 @@ class AdaptiveCollectorTest {
     }
 
     @Test
+    fun aStallIsNeverInferredFromTheWindowAlone() {
+        // metrics() never invents a stall; the collector attaches it only while a probe is under observation.
+        assertNull(AdaptiveSignals.metrics(AdaptiveSignals.EMPTY, t0).stalledMs)
+        assertNull(
+            AdaptiveSignals.metrics(
+                AdaptiveSignals.recordConnect(AdaptiveSignals.EMPTY, success = true, now = t0),
+                t0
+            ).stalledMs
+        )
+    }
+
+    @Test
     fun theSignalSnapshotRoundTripsAndNeverThrows() {
         val signals = AdaptiveSignals.recordProbe(
             AdaptiveSignals.recordConnect(AdaptiveSignals.EMPTY, success = true, now = t0),

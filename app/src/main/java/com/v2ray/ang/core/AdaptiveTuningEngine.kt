@@ -298,7 +298,7 @@ internal object AdaptiveTuningEngine {
      * cannot confirm a value (the old code did exactly that by hard-coding a healthy window).
      */
     private fun sample(): AdaptiveSample {
-        val sampled = AdaptiveMetricsCollector.sample()
+        val sampled = AdaptiveMetricsCollector.sample(observingProbe = pending != null)
         return sampled.copy(
             watchdog = sampled.watchdog.copy(startFailures = startFailures)
         )

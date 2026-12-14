@@ -59,7 +59,7 @@ internal object AdaptiveMetricsCollector : AdaptiveMetricsSource {
         }
     }
 
-    override fun sample(): AdaptiveSample {
+    override fun sample(observingProbe: Boolean): AdaptiveSample {
         val now = System.currentTimeMillis()
         val current = byteCounter()
         val previous = lastByteCounter
@@ -72,7 +72,9 @@ internal object AdaptiveMetricsCollector : AdaptiveMetricsSource {
         val moved = current - previous
         if (moved > 0L) lastByteAt = now
         val metrics = synchronized(lock) { AdaptiveSignals.metrics(load(), now) }
-            .copy(stalledMs = AdaptiveSignals.stallMs(now, lastByteAt, moved))
+            // The stall signal only exists while a probe is under observation: the app knows a request is
+            // outstanding then. An idle-but-healthy phone has no outstanding request and must never be demoted.
+            .copy(stalledMs = if (observingProbe) AdaptiveSignals.stallMs(now, lastByteAt, moved) else null)
         return AdaptiveSample(metrics, bytes = moved, evidence = moved > 0L)
     }
 
