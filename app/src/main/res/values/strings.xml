@@ -413,6 +413,7 @@
     <string name="title_pref_observatory_least_load_sampling">leastLoad Sampling</string>
     <string name="title_pref_observatory_least_load_timeout">leastLoad Timeout</string>
     <string name="toast_invalid_observatory_duration">Invalid duration. Use a value like 3m or 30s.</string>
+    <string name="toast_policy_group_unsupported">This profile is a Policy Group, which this build does not support. Select a single server configuration instead.</string>
     <string name="toast_invalid_observatory_sampling">Invalid sampling. Use a positive number.</string>
 
     <string name="update_check_for_update">Check for update</string>

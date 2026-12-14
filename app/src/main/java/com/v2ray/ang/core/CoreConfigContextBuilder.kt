@@ -4,7 +4,6 @@ import android.content.Context
 import com.v2ray.ang.AppConfig
 import com.v2ray.ang.dto.CoreConfigContext
 import com.v2ray.ang.dto.entities.ProfileItem
-import com.v2ray.ang.enums.BalancerStrategyType
 import com.v2ray.ang.enums.CoreResolvedType
 import com.v2ray.ang.enums.EConfigType
 import com.v2ray.ang.extension.isComplexType
@@ -45,13 +44,12 @@ object CoreConfigContextBuilder {
         // Step 2: Resolve all non-builtin routing outbound tags.
         val routingResolvedOutbounds = resolveRoutingOutbounds()
         val resolvedOutbounds = listOf(primaryResolvedOutbound) + routingResolvedOutbounds
-        val fallbackResolvedOutbounds = resolveFallbackOutbounds(resolvedOutbounds)
         val routingDomainRules = collectRoutingDomainRulesForDns()
 
         return CoreConfigContext(
             context = context,
             guid = guid,
-            resolvedOutbounds = resolvedOutbounds + fallbackResolvedOutbounds,
+            resolvedOutbounds = resolvedOutbounds,
             routingDomainRules = routingDomainRules,
         )
     }
@@ -67,10 +65,16 @@ object CoreConfigContextBuilder {
         }
 
         val (resolvedProfiles, resolvedType) = when (profile.configType) {
-            EConfigType.POLICYGROUP -> Pair(
-                resolvePolicyGroupProfiles(profile),
-                CoreResolvedType.POLICYGROUP,
-            )
+            // V2M-A02: a policy group is no longer expanded into member outbounds. The selected profile must be
+            // the outbound, so a routing rule that points at a group resolves to nothing and falls back to the
+            // selected proxy at routing time (CoreConfigManager.appendRoutingUserRule).
+            EConfigType.POLICYGROUP -> {
+                LogUtil.w(
+                    AppConfig.TAG,
+                    "Profile '${profile.remarks}' is a policy group; ${NodeSelectionPolicy.POLICY_GROUP_UNSUPPORTED}"
+                )
+                return null
+            }
 
             // An Aether profile is one node served by its own core process. It is never chained with
             // its subscription neighbours: the core, not Xray, owns that tunnel.
@@ -145,42 +149,6 @@ object CoreConfigContextBuilder {
         return resolvedOutbounds
     }
 
-    private fun resolvePolicyGroupProfiles(config: ProfileItem): List<ProfileItem> {
-        try {
-            val serverList = MmkvManager.decodeAllServerList()
-            return serverList
-                .asSequence()
-                .mapNotNull { id -> MmkvManager.decodeServerConfig(id) }
-                .filter { profile ->
-                    val subscriptionId = config.policyGroupSubscriptionId
-                    if (subscriptionId.isNullOrBlank()) {
-                        true
-                    } else {
-                        profile.subscriptionId == subscriptionId
-                    }
-                }
-                .filter { profile ->
-                    val filter = config.policyGroupFilter
-                    if (filter.isNullOrBlank()) {
-                        true
-                    } else {
-                        try {
-                            Regex(filter).containsMatchIn(profile.remarks)
-                        } catch (_: Exception) {
-                            profile.remarks.contains(filter)
-                        }
-                    }
-                }
-                .filter { it.server.isNotNullEmpty() }
-                .filter { Utils.isPureIpAddress(it.server!!) || Utils.isValidUrl(it.server!!) }
-                .filter { !it.configType.isComplexType() }
-                .toList()
-        } catch (e: Exception) {
-            LogUtil.e(AppConfig.TAG, "Failed to resolve policy group profiles for '${config.remarks}'", e)
-            return listOf(config)
-        }
-    }
-
     private fun resolveProxyChainProfiles(config: ProfileItem): List<ProfileItem> {
         if (config.proxyChainProfiles.isNullOrBlank()) {
             return listOf(config)
@@ -252,26 +220,5 @@ object CoreConfigContextBuilder {
             }
 
         return result
-    }
-
-    /**
-     * Resolve and collect fallback outbounds from all POLICYGROUP nodes.
-     *
-     * Fallback targets must not overlap with already resolved tags or builtin tags.
-     */
-    private fun resolveFallbackOutbounds(resolvedOutbounds: List<CoreConfigContext.ResolvedOutbound>): List<CoreConfigContext.ResolvedOutbound> {
-        return resolvedOutbounds
-            .asSequence()
-            .filter { it.resolvedType == CoreResolvedType.POLICYGROUP }
-            .filter { BalancerStrategyType.from(it.profile.policyGroupType).supportsObservatory && it.profile.policyGroupTestOutbounds != false }
-            .mapNotNull { it.profile.policyGroupFallbackTag }
-            .filter { it !in AppConfig.BUILTIN_OUTBOUND_TAGS && resolvedOutbounds.none { outbound -> outbound.tag == it } }
-            .distinct()
-            .mapNotNull { tag ->
-                SettingsManager.getServerViaRemarks(tag)
-                    ?.takeUnless { it.configType == EConfigType.CUSTOM || it.configType == EConfigType.POLICYGROUP }
-                    ?.let { resolveOutbound(tag, it) }
-            }
-            .toList()
     }
 }

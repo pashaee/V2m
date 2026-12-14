@@ -412,6 +412,7 @@
     <string name="title_pref_observatory_least_load_sampling">نمونه‌برداری leastLoad</string>
     <string name="title_pref_observatory_least_load_timeout">مهلت زمانی leastLoad</string>
     <string name="toast_invalid_observatory_duration">مدت زمان نامعتبر است. از مقداری مانند 3m یا 30s استفاده کنید.</string>
+    <string name="toast_policy_group_unsupported">این پروفایل یک «گروه خط‌مشی» است و در این نسخه پشتیبانی نمی‌شود. یک کانفیگ تکی انتخاب کنید.</string>
     <string name="toast_invalid_observatory_sampling">مقدار نمونه‌برداری نامعتبر است. از یک عدد مثبت استفاده کنید.</string>
 
     <string name="update_check_for_update">بررسی به روز رسانی</string>

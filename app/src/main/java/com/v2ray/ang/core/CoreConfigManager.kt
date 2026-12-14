@@ -10,7 +10,6 @@ import com.v2ray.ang.dto.CoreConfigContext
 import com.v2ray.ang.dto.V2rayConfig
 import com.v2ray.ang.dto.entities.ProfileItem
 import com.v2ray.ang.dto.entities.RulesetItem
-import com.v2ray.ang.enums.BalancerStrategyType
 import com.v2ray.ang.enums.CoreResolvedType
 import com.v2ray.ang.enums.EConfigType
 import com.v2ray.ang.extension.isNotNullEmpty
@@ -58,6 +57,12 @@ object CoreConfigManager {
     fun getV2rayConfig(context: Context, guid: String): ConfigResult {
         try {
             val serverConfig = MmkvManager.decodeServerConfig(guid)
+            // V2M-A02: a policy group is loaded (never deleted) but refused with an explicit message. Building a
+            // balancer here is what let the core choose a different member than the guid the user selected.
+            NodeSelectionPolicy.abortMessage(serverConfig?.configType)?.let { message ->
+                LogUtil.w(AppConfig.TAG, "Refusing to build a config for '$guid': $message")
+                return ConfigResult(status = false, guid = guid, errorMessage = message)
+            }
             if (isCustomVlessTlsProfile(serverConfig)) {
                 LogUtil.i(
                     AppConfig.TAG,
@@ -102,6 +107,11 @@ object CoreConfigManager {
     fun getV2rayConfig4Speedtest(context: Context, guid: String): ConfigResult {
         try {
             val serverConfig = MmkvManager.decodeServerConfig(guid)
+            // V2M-A02: latency testing follows the same rule — no policy group, no balancer.
+            NodeSelectionPolicy.abortMessage(serverConfig?.configType)?.let { message ->
+                LogUtil.w(AppConfig.TAG, "Refusing to build a speedtest config for '$guid': $message")
+                return ConfigResult(false, guid = guid, errorMessage = message)
+            }
             if (isCustomVlessTlsProfile(serverConfig)) {
                 LogUtil.i(
                     AppConfig.TAG,
@@ -709,8 +719,6 @@ object CoreConfigManager {
             v2rayConfig.outbounds.removeAt(0)
         }
         val existingTags = v2rayConfig.outbounds.mapTo(mutableSetOf()) { it.tag }
-        val policyGroupBalancerTags = mutableMapOf<String, String>()
-        val balancerStrategies = mutableListOf<BalancerStrategy>()
 
         configContext.resolvedOutbounds.forEachIndexed { index, spec ->
             buildOutbounds(
@@ -718,40 +726,21 @@ object CoreConfigManager {
                 prepend = index == 0,
                 existingTags = existingTags,
                 v2rayConfig = v2rayConfig,
-                policyGroupBalancerTags = policyGroupBalancerTags,
-                balancerStrategies = balancerStrategies,
                 tuning = tuning,
             )
         }
 
-        configureRouting(configContext, v2rayConfig, policyGroupBalancerTags)
+        configureRouting(configContext, v2rayConfig)
         configureFakeDns(v2rayConfig, tuning)
         // HI-05: decide the resolver bootstrap once and use it for both the DNS block and the hijack gate.
         val dnsPlan = buildDnsBootstrapPlan()
-        configureDns(configContext, v2rayConfig, policyGroupBalancerTags, dnsPlan)
+        configureDns(configContext, v2rayConfig, dnsPlan)
         configureLocalDns(configContext, v2rayConfig, allowHijack = dnsPlan.unresolvedHosts.isEmpty())
         publishHijackSkipNoticeIfNeeded(configContext, dnsPlan)
         configureRootModeDns(v2rayConfig)
 
-        if (primaryResolvedOutbound.resolvedType == CoreResolvedType.POLICYGROUP) {
-            if (v2rayConfig.routing.domainStrategy == "IPIfNonMatch") {
-                v2rayConfig.routing.rules.add(
-                    V2rayConfig.RoutingBean.RulesBean(
-                        ip = arrayListOf("0.0.0.0/0", "::/0"),
-                        balancerTag = AppConfig.TAG_BALANCER,
-                    )
-                )
-            } else {
-                v2rayConfig.routing.rules.add(
-                    V2rayConfig.RoutingBean.RulesBean(
-                        network = "tcp,udp",
-                        balancerTag = AppConfig.TAG_BALANCER,
-                    )
-                )
-            }
-        }
-
-        applyObservability(v2rayConfig, balancerStrategies)
+        // V2M-A02: no catch-all `balancerTag` rule is emitted here (or anywhere else). Every rule the core receives
+        // targets the selected guid's outbound, so the core cannot re-select a node on its own.
         applySpeedDisabled(v2rayConfig)
         resolveOutboundDomainsToHosts(v2rayConfig, tuning)
         ensureServerHostPinned(v2rayConfig, tuning)
@@ -768,8 +757,6 @@ object CoreConfigManager {
         prepend: Boolean,
         existingTags: MutableSet<String>,
         v2rayConfig: V2rayConfig,
-        policyGroupBalancerTags: MutableMap<String, String>,
-        balancerStrategies: MutableList<BalancerStrategy>,
         tuning: BuildTuning,
     ) {
         if (resolvedOutbound.tag in existingTags) {
@@ -794,14 +781,10 @@ object CoreConfigManager {
                 tuning = tuning,
             )
 
-            CoreResolvedType.POLICYGROUP -> handlePolicyGroupResolvedOutbound(
-                resolvedOutbound = resolvedOutbound,
-                prepend = prepend,
-                existingTags = existingTags,
-                v2rayConfig = v2rayConfig,
-                policyGroupBalancerTags = policyGroupBalancerTags,
-                balancerStrategies = balancerStrategies,
-                tuning = tuning,
+            CoreResolvedType.POLICYGROUP -> LogUtil.w(
+                AppConfig.TAG,
+                "Resolved outbound '${resolvedOutbound.tag}' is a policy group; " +
+                        NodeSelectionPolicy.POLICY_GROUP_UNSUPPORTED
             )
         }
     }
@@ -890,78 +873,6 @@ object CoreConfigManager {
             v2rayConfig.outbounds.addAll(chainOutbounds)
         }
         chainOutbounds.forEach { existingTags.add(it.tag) }
-    }
-
-    /**
-     * Build and insert a policy-group entry and its balancer metadata.
-     */
-    private fun handlePolicyGroupResolvedOutbound(
-        resolvedOutbound: CoreConfigContext.ResolvedOutbound,
-        prepend: Boolean,
-        existingTags: MutableSet<String>,
-        v2rayConfig: V2rayConfig,
-        policyGroupBalancerTags: MutableMap<String, String>,
-        balancerStrategies: MutableList<BalancerStrategy>,
-        tuning: BuildTuning,
-    ) {
-        val memberPairs = resolvedOutbound.resolvedProfiles.mapNotNull { profile ->
-            convertProfile2Outbound(profile, tuning)?.let { ob -> ob to profile }
-        }
-        if (memberPairs.isEmpty()) {
-            LogUtil.w(AppConfig.TAG, "POLICYGROUP resolved outbound '${resolvedOutbound.tag}' has no valid member outbounds, skipping")
-            return
-        }
-
-        val memberTagPrefix = "${AppConfig.TAG_PROXY}-${resolvedOutbound.tag}-"
-        val membersToAdd = mutableListOf<V2rayConfig.OutboundBean>()
-        memberPairs.forEachIndexed { index, (outbound, profile) ->
-            val memberTag = "$memberTagPrefix${index + 1}-${profile.remarks.trim()}"
-            if (memberTag in existingTags) {
-                return@forEachIndexed
-            }
-            outbound.tag = memberTag
-            membersToAdd.add(outbound)
-            existingTags.add(memberTag)
-        }
-
-        if (membersToAdd.isEmpty()) {
-            LogUtil.w(
-                AppConfig.TAG,
-                "POLICYGROUP resolved outbound '${resolvedOutbound.tag}' produced no unique member tags, skipping"
-            )
-            return
-        }
-
-        if (prepend) {
-            v2rayConfig.outbounds.addAll(0, membersToAdd)
-        } else {
-            v2rayConfig.outbounds.addAll(membersToAdd)
-        }
-
-        val balancerTag = if (resolvedOutbound.tag == AppConfig.TAG_PROXY) {
-            AppConfig.TAG_BALANCER
-        } else {
-            "${AppConfig.TAG_BALANCER_PRE}-${resolvedOutbound.tag}"
-        }
-        val strategyType = BalancerStrategyType.from(resolvedOutbound.profile.policyGroupType)
-        val fallbackTag = if (strategyType.supportsObservatory && resolvedOutbound.profile.policyGroupTestOutbounds != false) {
-            resolvedOutbound.profile.policyGroupFallbackTag
-                ?.takeIf { it.isNotEmpty() && it != AppConfig.TAG_PROXY }
-                ?: membersToAdd.first().tag
-        } else null
-        val strategy = buildBalancerStrategy(
-            strategyType = strategyType,
-            selector = listOf(memberTagPrefix),
-            balancerTag = balancerTag,
-            fallbackTag = fallbackTag,
-        )
-        val existingBalancers = v2rayConfig.routing.balancers?.toMutableList() ?: mutableListOf()
-        if (existingBalancers.none { it.tag == balancerTag }) {
-            existingBalancers.add(strategy.balancer)
-            v2rayConfig.routing.balancers = existingBalancers
-        }
-        balancerStrategies.add(strategy)
-        policyGroupBalancerTags[resolvedOutbound.tag] = balancerTag
     }
 
     /**
@@ -1289,7 +1200,6 @@ object CoreConfigManager {
     private fun configureDns(
         configContext: CoreConfigContext,
         v2rayConfig: V2rayConfig,
-        policyGroupBalancerTags: Map<String, String>,
         dnsPlan: DnsBootstrapPolicy.Plan,
     ) {
         val remoteDns = dnsPlan.servers
@@ -1338,55 +1248,33 @@ object CoreConfigManager {
             AppConfig.TAG_PROXY,
             AppConfig.TAG_DIRECT
         )
-        val dnsProxyBalancerTag = if (aetherActive) null else policyGroupBalancerTags[AppConfig.TAG_PROXY]
         if (aetherActive) {
             LogUtil.i(AppConfig.TAG, "Aether is active: DNS goes direct and never into the Aether listener")
         }
 
-        // Force all internal DNS module traffic through proxy (highest priority)
-        if (dnsProxyBalancerTag != null) {
-            v2rayConfig.routing.rules.add(
-                0,
-                V2rayConfig.RoutingBean.RulesBean(
-                    balancerTag = dnsProxyBalancerTag,
-                    inboundTag = arrayListOf(AppConfig.TAG_DNS),
-                    domain = null
-                )
+        // Force all internal DNS module traffic through the selected outbound (highest priority).
+        // V2M-A02: a balancer tag is never emitted, so this branch has no balancer variant any more.
+        v2rayConfig.routing.rules.add(
+            0,
+            V2rayConfig.RoutingBean.RulesBean(
+                outboundTag = dnsTargetTag,
+                inboundTag = arrayListOf(AppConfig.TAG_DNS),
+                domain = null
             )
-        } else {
-            v2rayConfig.routing.rules.add(
-                0,
-                V2rayConfig.RoutingBean.RulesBean(
-                    outboundTag = dnsTargetTag,
-                    inboundTag = arrayListOf(AppConfig.TAG_DNS),
-                    domain = null
-                )
-            )
-        }
+        )
 
         // When local DNS hijacking (dns-out) is disabled, force all port-53 DNS traffic straight through proxy
         val usesDnsOut = MmkvManager.decodeSettingsBool(AppConfig.PREF_LOCAL_DNS_ENABLED) == true ||
                 SettingsManager.isRootMode()
         if (!usesDnsOut) {
-            if (dnsProxyBalancerTag != null) {
-                v2rayConfig.routing.rules.add(
-                    0,
-                    V2rayConfig.RoutingBean.RulesBean(
-                        port = "53",
-                        balancerTag = dnsProxyBalancerTag,
-                        domain = null
-                    )
+            v2rayConfig.routing.rules.add(
+                0,
+                V2rayConfig.RoutingBean.RulesBean(
+                    port = "53",
+                    outboundTag = dnsTargetTag,
+                    domain = null
                 )
-            } else {
-                v2rayConfig.routing.rules.add(
-                    0,
-                    V2rayConfig.RoutingBean.RulesBean(
-                        port = "53",
-                        outboundTag = dnsTargetTag,
-                        domain = null
-                    )
-                )
-            }
+            )
         }
     }
 
@@ -1628,37 +1516,6 @@ object CoreConfigManager {
     //region routing related functions
 
     /**
-     * Merge probe settings from all balancer strategies into the runtime config.
-     */
-    private fun applyObservability(v2rayConfig: V2rayConfig, strategies: List<BalancerStrategy>) {
-        val allObsSelectors = strategies
-            .mapNotNull { it.observatory?.subjectSelector }
-            .flatten()
-            .distinct()
-        val obsTemplate = strategies.firstNotNullOfOrNull { it.observatory }
-        if (obsTemplate != null && allObsSelectors.isNotEmpty()) {
-            v2rayConfig.observatory = V2rayConfig.ObservatoryObject(
-                subjectSelector = allObsSelectors,
-                probeUrl = obsTemplate.probeUrl,
-                probeInterval = obsTemplate.probeInterval,
-                enableConcurrency = obsTemplate.enableConcurrency
-            )
-        }
-
-        val allBurstSelectors = strategies
-            .mapNotNull { it.burstObservatory?.subjectSelector }
-            .flatten()
-            .distinct()
-        val burstTemplate = strategies.firstNotNullOfOrNull { it.burstObservatory }
-        if (burstTemplate != null && allBurstSelectors.isNotEmpty()) {
-            v2rayConfig.burstObservatory = V2rayConfig.BurstObservatoryObject(
-                subjectSelector = allBurstSelectors,
-                pingConfig = burstTemplate.pingConfig
-            )
-        }
-    }
-
-    /**
      * Configure routing domain strategy and append enabled user rules.
      *
      * Phase-3 order (see `RoutingPreRules`): UDP guards → Telegram/Instagram pre-rules → user rulesets → IPv6 drop.
@@ -1669,7 +1526,6 @@ object CoreConfigManager {
     private fun configureRouting(
         configContext: CoreConfigContext,
         v2rayConfig: V2rayConfig,
-        policyGroupBalancerTags: Map<String, String>
     ) {
         v2rayConfig.routing.domainStrategy =
             MmkvManager.decodeSettingsString(AppConfig.PREF_ROUTING_DOMAIN_STRATEGY)
@@ -1680,7 +1536,7 @@ object CoreConfigManager {
 
         val rulesetItems = MmkvManager.decodeRoutingRulesets()
         rulesetItems?.forEach { key ->
-            appendRoutingUserRule(configContext, key, v2rayConfig, policyGroupBalancerTags)
+            appendRoutingUserRule(configContext, key, v2rayConfig)
         }
 
         appendIpv6Tail(v2rayConfig)
@@ -1793,8 +1649,7 @@ object CoreConfigManager {
     private fun appendRoutingUserRule(
         configContext: CoreConfigContext,
         item: RulesetItem?,
-        v2rayConfig: V2rayConfig,
-        policyGroupBalancerTags: Map<String, String>
+        v2rayConfig: V2rayConfig
     ) {
         val context = configContext.context
         if (item == null || !item.enabled) {
@@ -1840,20 +1695,16 @@ object CoreConfigManager {
         }
 
         val outboundTag = rule.outboundTag
-
-        policyGroupBalancerTags[outboundTag]?.let { balancerTag ->
-            rule.outboundTag = null
-            rule.balancerTag = balancerTag
-        }
-
-        if (!outboundTag.isNullOrBlank()
-            && outboundTag !in policyGroupBalancerTags
-            && outboundTag !in AppConfig.BUILTIN_OUTBOUND_TAGS
-            && v2rayConfig.outbounds.none { it.tag == outboundTag }
-        ) {
+        // V2M-A02: the rule always targets a concrete outbound — the selected guid's proxy, a built-in tag or a
+        // known outbound. A policy-group tag is no longer rewritten into a `balancerTag`.
+        val resolvedTag = NodeSelectionPolicy.resolveRuleOutbound(
+            outboundTag,
+            v2rayConfig.outbounds.mapTo(mutableSetOf()) { it.tag }
+        )
+        if (!outboundTag.isNullOrBlank() && resolvedTag != outboundTag) {
             LogUtil.w(AppConfig.TAG, "Outbound tag '$outboundTag' not found, falling back to '${AppConfig.TAG_PROXY}'")
-            rule.outboundTag = AppConfig.TAG_PROXY
         }
+        rule.outboundTag = resolvedTag
 
         v2rayConfig.routing.rules.add(rule)
     }
@@ -1873,76 +1724,6 @@ object CoreConfigManager {
                 inboundTag.isNullOrEmpty() &&
                 protocol.isNullOrEmpty() &&
                 attrs.isNullOrEmpty()
-
-    /**
-     * Build balancer and probe settings from one policy-group strategy value.
-     */
-    private fun buildBalancerStrategy(
-        strategyType: BalancerStrategyType,
-        selector: List<String>,
-        balancerTag: String = AppConfig.TAG_BALANCER,
-        fallbackTag: String? = null,
-    ): BalancerStrategy {
-        val probeUrl = MmkvManager.decodeSettingsString(AppConfig.PREF_DELAY_TEST_URL) ?: AppConfig.DELAY_TEST_URL
-        val leastPingInterval = decodeObservatoryDuration(AppConfig.PREF_OBSERVATORY_LEAST_PING_INTERVAL, AppConfig.OBSERVATORY_LEAST_PING_INTERVAL)
-        val leastLoadInterval = decodeObservatoryDuration(AppConfig.PREF_OBSERVATORY_LEAST_LOAD_INTERVAL, AppConfig.OBSERVATORY_LEAST_LOAD_INTERVAL)
-        val leastLoadMethod = MmkvManager.decodeSettingsString(AppConfig.PREF_OBSERVATORY_LEAST_LOAD_METHOD, AppConfig.OBSERVATORY_LEAST_LOAD_METHOD)
-        val leastLoadSampling = decodeObservatorySampling()
-        val leastLoadTimeout = decodeObservatoryDuration(AppConfig.PREF_OBSERVATORY_LEAST_LOAD_TIMEOUT, AppConfig.OBSERVATORY_LEAST_LOAD_TIMEOUT)
-        val balancer = V2rayConfig.RoutingBean.BalancerBean(
-            tag = balancerTag,
-            selector = selector,
-            fallbackTag = fallbackTag,
-            strategy = V2rayConfig.RoutingBean.StrategyObject(type = strategyType.policyGroupType)
-        )
-        val observatory = if (strategyType.requiresObservatory || fallbackTag != null) {
-            V2rayConfig.ObservatoryObject(
-                subjectSelector = selector,
-                probeUrl = probeUrl,
-                probeInterval = leastPingInterval,
-                enableConcurrency = true
-            )
-        } else null
-        val burstObservatory = if (strategyType.requiresBurstObservatory) {
-            V2rayConfig.BurstObservatoryObject(
-                subjectSelector = selector,
-                pingConfig = V2rayConfig.BurstObservatoryObject.PingConfigObject(
-                    destination = probeUrl,
-                    httpMethod = leastLoadMethod,
-                    interval = leastLoadInterval,
-                    sampling = leastLoadSampling,
-                    timeout = leastLoadTimeout
-                )
-            )
-        } else null
-        return BalancerStrategy(balancer, observatory, burstObservatory)
-    }
-
-    private fun decodeObservatoryDuration(key: String, default: String): String {
-        val value = MmkvManager.decodeSettingsString(key)?.trim()
-        return if (!value.isNullOrEmpty() && AppConfig.OBSERVATORY_DURATION_PATTERN.matches(value)) {
-            value
-        } else {
-            default
-        }
-    }
-
-    private fun decodeObservatorySampling(): Int {
-        return MmkvManager.decodeSettingsString(AppConfig.PREF_OBSERVATORY_LEAST_LOAD_SAMPLING)
-            ?.trim()
-            ?.toIntOrNull()
-            ?.takeIf { it > 0 }
-            ?: AppConfig.OBSERVATORY_LEAST_LOAD_SAMPLING.toInt()
-    }
-
-    /**
-     * Carry balancer data plus optional probe settings for later merge.
-     */
-    private data class BalancerStrategy(
-        val balancer: V2rayConfig.RoutingBean.BalancerBean,
-        val observatory: V2rayConfig.ObservatoryObject? = null,
-        val burstObservatory: V2rayConfig.BurstObservatoryObject? = null,
-    )
 
     //endregion
 }

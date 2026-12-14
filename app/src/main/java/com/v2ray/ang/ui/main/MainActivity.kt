@@ -34,7 +34,6 @@ import com.v2ray.ang.ui.perappproxy.PerAppProxyActivity
 import com.v2ray.ang.ui.routing.RoutingSettingActivity
 import com.v2ray.ang.ui.server.ProfileEditorResult
 import com.v2ray.ang.ui.server.ServerCustomConfigActivity
-import com.v2ray.ang.ui.server.ServerGroupActivity
 import com.v2ray.ang.ui.server.ServerHttpActivity
 import com.v2ray.ang.ui.server.ServerHysteria2Activity
 import com.v2ray.ang.ui.server.ServerProxyChainActivity
@@ -215,8 +214,13 @@ class MainActivity : HelperBaseComponentActivity() {
     }
 
     private fun importManually(createConfigType: Int) {
+        // V2M-A02/A03: the policy-group editor is gone. A group is never built automatically any more (that is
+        // what made the core pick a member other than the selected guid), so the entry point explains it instead.
+        if (createConfigType == EConfigType.POLICYGROUP.value) {
+            toastError(R.string.toast_policy_group_unsupported)
+            return
+        }
         val intent = when (createConfigType) {
-            EConfigType.POLICYGROUP.value -> Intent(this, ServerGroupActivity::class.java)
             EConfigType.PROXYCHAIN.value -> Intent(this, ServerProxyChainActivity::class.java)
             EConfigType.VMESS.value -> Intent(this, ServerVmessActivity::class.java)
             EConfigType.VLESS.value -> Intent(this, ServerVlessActivity::class.java)
@@ -279,9 +283,14 @@ class MainActivity : HelperBaseComponentActivity() {
     }
 
     private fun editServer(guid: String, profile: ProfileItem) {
+        // V2M-A02/A03: a stored policy group stays in the list (it is loaded, never silently deleted) but has no
+        // editor and cannot be started; the explicit message is the same one the config builder returns.
+        if (profile.configType == EConfigType.POLICYGROUP) {
+            toastError(R.string.toast_policy_group_unsupported)
+            return
+        }
         val activityClass = when (profile.configType) {
             EConfigType.CUSTOM -> ServerCustomConfigActivity::class.java
-            EConfigType.POLICYGROUP -> ServerGroupActivity::class.java
             EConfigType.PROXYCHAIN -> ServerProxyChainActivity::class.java
             EConfigType.VMESS -> ServerVmessActivity::class.java
             EConfigType.VLESS -> ServerVlessActivity::class.java
