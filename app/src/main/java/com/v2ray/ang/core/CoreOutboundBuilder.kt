@@ -52,7 +52,13 @@ object CoreOutboundBuilder {
         // sockopt that already carries keep-alive/TFO. An Aether outbound only dials loopback and is
         // never given a decoy (see applyGlobalDecoy222).
         if (profileItem.configType != EConfigType.AETHER) {
-            applyGlobalDecoy222(outbound, profileItem, Decoy222Capability.isSupported())
+            applyGlobalDecoy222(
+                outbound = outbound,
+                profileItem = profileItem,
+                capabilitySupported = Decoy222Capability.isSupported(),
+                networkKey = tuning?.networkKey,
+                resolvePointer = tuning?.decoyPointer ?: true,
+            )
         }
         return outbound
     }
@@ -212,13 +218,23 @@ object CoreOutboundBuilder {
      * a profile's `oob`/`ttl` dialMode, which the core refuses beside `Decoy222`, and keeps a profile's own
      * `Decoy222`.
      *
+     * DECOY-PTR: the decoy is the **CNAME target** of [AppConfig.DECOY_POINTER_DOMAIN], resolved cache-first
+     * per network by [DecoySniResolver]. A failed resolution falls back to [AppConfig.DEFAULT_DECOY222_SNI]
+     * (the tunnel must never depend on the pointer being reachable); a core that still refuses the result is
+     * handled by the start watchdog, which retries without the dialMode.
+     *
      * @param capabilitySupported the version-keyed `decoy222` verdict; `false` means the bundled core does
      *        not know the dialect and nothing is emitted, so the tunnel stays healthy.
+     * @param networkKey the build's network identity (cache scope); `null` uses [NetworkIdentity.UNKNOWN].
+     * @param resolvePointer `false` for the derived configs that strip the decoy anyway (share/speedtest), so
+     *        they never pay for a lookup they do not use.
      */
     internal fun applyGlobalDecoy222(
         outbound: OutboundBean,
         profileItem: ProfileItem,
         capabilitySupported: Boolean = Decoy222Capability.isSupported(),
+        networkKey: String? = null,
+        resolvePointer: Boolean = true,
     ) {
         if (!AppConfig.DECOY222_ENABLED_FOR_VLESS) return
         if (!capabilitySupported) return
@@ -235,7 +251,16 @@ object CoreOutboundBuilder {
         val own = stream.sockopt?.dialMode
         if (own != null && own.contains(DECOY222_DIAL_MODE, ignoreCase = true)) return
 
-        val decoy = decoy222DecoyOrNull() ?: return
+        val resolved = if (resolvePointer) DecoySniResolver.resolve(networkKey) else null
+        if (resolvePointer && resolved == null) {
+            // The name itself is deliberately not logged; only the fact that the pointer did not answer.
+            LogUtil.w(
+                AppConfig.TAG,
+                "Decoy222: ${AppConfig.DECOY_POINTER_DOMAIN} did not resolve to a usable CNAME target; " +
+                        "using the default decoy"
+            )
+        }
+        val decoy = decoy222DecoyOrNull(resolved) ?: return
         val createdSockopt = stream.sockopt == null
         val sockopt = outbound.ensureSockopt()
         val dialMode = "$DECOY222_DIAL_MODE.auto.$decoy"

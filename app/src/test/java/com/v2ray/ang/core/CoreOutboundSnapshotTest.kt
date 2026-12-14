@@ -51,12 +51,18 @@ class CoreOutboundSnapshotTest {
         CoreSettings.source = FakeSource(settings)
         // DECOY phase: nothing is emitted until the bundled core proves it knows the dialect.
         Decoy222Capability.provider = FakeCapability(false)
+        // DECOY-PTR: the pointer never answers on a plain JVM; the decoy goldens keep the default name.
+        NetworkTuningStore.useDecoyPtrStorageForTest(InMemoryDecoyPtrStorage())
+        DecoySniResolver.reset()
+        DecoySniResolver.useTransportForTest(FixedDecoyTransport(listOf(DecoySniResolver.Reply.Failed)))
     }
 
     @After
     fun tearDown() {
         CoreSettings.reset()
         Decoy222Capability.reset()
+        DecoySniResolver.reset()
+        NetworkTuningStore.useDecoyPtrStorageForTest(null)
     }
 
     private fun vlessRealityVision() = ProfileItem(
@@ -153,10 +159,16 @@ class CoreOutboundSnapshotTest {
         }
         assertEquals(
             "outbound JSON changed for $name (delete the golden file to re-record)",
-            golden.readText().trim(),
-            (json ?: "null").trim()
+            normalized(golden.readText()),
+            normalized(json ?: "null")
         )
     }
+
+    /**
+     * Git may check a golden out with CRLF on Windows while Gson emits LF; the bytes are the same JSON, so
+     * the comparison ignores the line-ending style instead of failing on the checkout's `core.autocrlf`.
+     */
+    private fun normalized(text: String): String = text.replace("\r\n", "\n").trim()
 
     @Test
     fun vlessRealityVisionSnapshot() = snapshot("vless-reality-vision", vlessRealityVision())
@@ -185,6 +197,20 @@ class CoreOutboundSnapshotTest {
     fun vlessTlsDecoy222Snapshot() {
         Decoy222Capability.provider = FakeCapability(true)
         snapshot("vless-tls-decoy222", vlessTlsWs())
+    }
+
+    /**
+     * DECOY-PTR: the second intentional golden — the same VLESS+TLS+ws profile with a supported core and a
+     * pointer that answers with a CNAME target. Only the decoy name differs from the DECOY phase golden.
+     */
+    @Test
+    fun vlessTlsDecoyPtrSnapshot() {
+        Decoy222Capability.provider = FakeCapability(true)
+        DecoySniResolver.useTransportForTest(
+            FixedDecoyTransport(listOf(DecoySniResolver.Reply.Alias("decoy.example.com", 300)))
+        )
+        DecoySniResolver.clearMemoryForTest()
+        snapshot("vless-tls-decoy-ptr", vlessTlsWs())
     }
 
     @Test

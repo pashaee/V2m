@@ -46,10 +46,14 @@ class DecoyNoHardBanViolationTest {
     fun setUp() {
         CoreSettings.source = FakeSource(bannedSettings)
         Decoy222Capability.provider = FakeCapability(true)
+        // DECOY-PTR: the pointer never answers on a plain JVM; the builder must fall back to the default.
+        DecoySniResolver.reset()
+        DecoySniResolver.useTransportForTest(FixedDecoyTransport(listOf(DecoySniResolver.Reply.Failed)))
     }
 
     @After
     fun tearDown() {
+        DecoySniResolver.reset()
         Decoy222Capability.reset()
         CoreSettings.reset()
     }

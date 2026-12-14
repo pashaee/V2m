@@ -22,6 +22,11 @@ internal data class BuildTuning(
      * Computed once with the rest of the snapshot, so the whole build sees one consistent verdict.
      */
     val fakeDnsDemoted: Boolean = false,
+    /**
+     * DECOY-PTR: whether this build may resolve the owner's pointer domain. The runtime config does; the
+     * share/latency configs do not, because they strip the decoy anyway and must not pay for a lookup.
+     */
+    val decoyPointer: Boolean = true,
 ) {
 
     fun value(param: TuningPolicy.Param): String? = values[param]
@@ -37,7 +42,7 @@ internal data class BuildTuning(
 
     companion object {
         /** Captures the snapshot at the *start* of a build, before any other build can run. */
-        fun capture(networkKey: String, mtuHint: Int?): BuildTuning {
+        fun capture(networkKey: String, mtuHint: Int?, decoyPointer: Boolean = true): BuildTuning {
             val adaptive = SettingsManager.isAdaptiveTuningEnabled()
             val mode = SettingsManager.getTuningMode()
             val values = if (adaptive) {
@@ -50,7 +55,7 @@ internal data class BuildTuning(
                 param = TuningPolicy.Param.FAKE_DNS,
                 now = System.currentTimeMillis(),
             )
-            return BuildTuning(networkKey, mtuHint, adaptive, values, fakeDnsDemoted)
+            return BuildTuning(networkKey, mtuHint, adaptive, values, fakeDnsDemoted, decoyPointer)
         }
     }
 }

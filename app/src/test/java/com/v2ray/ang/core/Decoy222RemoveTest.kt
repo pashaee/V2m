@@ -34,10 +34,14 @@ class Decoy222RemoveTest {
     fun setUp() {
         CoreSettings.source = FakeSource(mapOf(AppConfig.PREF_OUTBOUND_DOMAIN_RESOLVE_METHOD to "1"))
         Decoy222Capability.provider = FakeCapability(true)
+        // DECOY-PTR: the pointer never answers on a plain JVM; the builder must fall back to the default.
+        DecoySniResolver.reset()
+        DecoySniResolver.useTransportForTest(FixedDecoyTransport(listOf(DecoySniResolver.Reply.Failed)))
     }
 
     @After
     fun tearDown() {
+        DecoySniResolver.reset()
         Decoy222Capability.reset()
         CoreSettings.reset()
     }

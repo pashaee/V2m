@@ -92,7 +92,8 @@ object CoreConfigManager {
                 return buildV2rayCustomConfig(configContext)
             }
             LogUtil.i(AppConfig.TAG, "Config path: unified for '${serverConfig?.remarks}'")
-            val v2rayConfig = buildUnifiedConfig(configContext)
+            // DECOY-PTR: a shared config strips the decoy anyway, so it must not resolve the pointer either.
+            val v2rayConfig = buildUnifiedConfig(configContext, resolveDecoyPointer = !forShare)
             if (forShare) stripGlobalDecoy222(v2rayConfig.outbounds)
             return toConfigResult(configContext, v2rayConfig)
         } catch (e: Exception) {
@@ -140,7 +141,7 @@ object CoreConfigManager {
             if (configContext.isCustom) {
                 return buildV2rayCustomConfig(configContext)
             }
-            val v2rayConfig = buildUnifiedConfig(configContext)
+            val v2rayConfig = buildUnifiedConfig(configContext, resolveDecoyPointer = false)
             postProcessForSpeedtest(v2rayConfig)
 
             return toConfigResult(configContext, v2rayConfig)
@@ -703,13 +704,20 @@ object CoreConfigManager {
 
     /**
      * Build one unified configuration for every non-custom profile type.
+     *
+     * @param resolveDecoyPointer `false` for the derived configs that strip the decoy (share, latency test):
+     *        they carry no decoy in the end, so they must not pay for a pointer lookup.
      */
-    private fun buildUnifiedConfig(configContext: CoreConfigContext): V2rayConfig {
+    private fun buildUnifiedConfig(
+        configContext: CoreConfigContext,
+        resolveDecoyPointer: Boolean = true,
+    ): V2rayConfig {
         require(configContext.resolvedOutbounds.isNotEmpty()) { "resolvedOutbounds must not be empty for a non-CUSTOM context" }
         // ME-012: one immutable snapshot for this build only; overlapping builds cannot interfere.
         val tuning = BuildTuning.capture(
             networkKey = NetworkEnvironment.currentKey(configContext.context),
             mtuHint = NetworkEnvironment.linkMtuHint(configContext.context),
+            decoyPointer = resolveDecoyPointer,
         )
         val primaryResolvedOutbound = configContext.resolvedOutbounds.first()
 
