@@ -25,6 +25,14 @@ internal object AdaptiveTuningCoordinator {
         TuningPolicy.Param.CONGESTION,
     )
 
+    /**
+     * Parameters decided by **policy for the current network**, never by a probe.
+     *
+     * F4: fake DNS is enabled automatically in adaptive mode (`FakeDnsPolicy.isAutoActive`) and switched off for a
+     * network the watchdog demoted. Probing it would spend the hourly budget and cost a reload to change nothing.
+     */
+    val POLICY_DRIVEN: Set<TuningPolicy.Param> = setOf(TuningPolicy.Param.FAKE_DNS)
+
     data class Pending(
         val param: TuningPolicy.Param,
         val value: String,
@@ -56,10 +64,10 @@ internal object AdaptiveTuningCoordinator {
         data class Resolve(val success: Boolean) : Step
     }
 
-    /** A planning copy where the un-wirable parameters are already "settled" at the baseline. */
+    /** A planning copy where the un-wirable and policy-driven parameters are already "settled" at the baseline. */
     fun settleUnwirable(record: TuningPolicy.Record): TuningPolicy.Record {
         val baseline = TuningPolicy.baselineValues()
-        val settled = UNWIRABLE
+        val settled = (UNWIRABLE + POLICY_DRIVEN)
             .filter { it !in record.values }
             .associateWith { baseline.getValue(it) }
         return if (settled.isEmpty()) record else record.copy(values = record.values + settled)

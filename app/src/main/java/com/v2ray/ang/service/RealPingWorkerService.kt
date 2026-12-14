@@ -1,6 +1,7 @@
 package com.v2ray.ang.service
 
 import android.content.Context
+import com.v2ray.ang.core.AdaptiveMetricsCollector
 import com.v2ray.ang.core.CoreConfigManager
 import com.v2ray.ang.core.CoreNativeManager
 import com.v2ray.ang.dto.RealPingEvent
@@ -119,17 +120,23 @@ class RealPingWorkerService(
             val port = config.serverPort.orEmpty().toInt()
             val tcpTime = SpeedtestManager.socketConnectTime(url, port, 1000)
             if (tcpTime <= -1L) {
+                // F4: a failed probe of the selected profile is a real failure signal, not silence.
+                AdaptiveMetricsCollector.onProbeResult(guid, retFailure)
                 return retFailure
             }
         }
 
         val configResult = CoreConfigManager.getV2rayConfig4Speedtest(context, guid)
         if (!configResult.status) {
+            AdaptiveMetricsCollector.onProbeResult(guid, retFailure)
             return retFailure
         }
-        return RealPingExecutionLimiter.run(config.configType) {
+        // F4: the real-ping time is the TTFB the watchdog consumes (only the selected guid is recorded).
+        val delay = RealPingExecutionLimiter.run(config.configType) {
             CoreNativeManager.measureOutboundDelay(configResult.content, SettingsManager.getDelayTestUrl())
         }
+        AdaptiveMetricsCollector.onProbeResult(guid, delay)
+        return delay
     }
 
     private fun startTcping(guid: String): Long {

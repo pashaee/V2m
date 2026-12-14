@@ -1,8 +1,6 @@
 package com.v2ray.ang.core
 
 import android.content.Context
-import android.net.TrafficStats
-import android.os.Process
 import com.v2ray.ang.AppConfig
 import com.v2ray.ang.handler.SettingsManager
 import com.v2ray.ang.util.LogUtil
@@ -16,10 +14,10 @@ import kotlinx.coroutines.launch
 /**
  * C3 wiring: the Android host of the adaptive engine.
  *
- * It runs in the daemon process next to the core, samples cheap counters once per tick, and executes the
- * [AdaptiveTuningCoordinator]'s single step. **It never selects a node/transport** — the only mutation it can make is
- * a [TuningPolicy.Param] value in [NetworkTuningStore] followed by a config reload through the existing
- * prepare->swap path ([CoreServiceManager.reloadForTuning]).
+ * It runs in the daemon process next to the core, samples the real collector once per tick ([AdaptiveMetricsCollector]),
+ * and executes the [AdaptiveTuningCoordinator]'s single step. **It never selects a node/transport** — the only
+ * mutation it can make is a [TuningPolicy.Param] value in [NetworkTuningStore] followed by a config reload through the
+ * existing prepare->swap path ([CoreServiceManager.reloadForTuning]).
  *
  * Conservative by construction: nothing is probed without live traffic evidence, and every reload passes the
  * battery/doze/screen/handover gate plus the 30 s rate limit.
@@ -50,9 +48,6 @@ internal object AdaptiveTuningEngine {
     private var gate: TuningApplyGate.State = TuningApplyGate.State()
 
     private var job: Job? = null
-
-    @Volatile
-    private var lastByteCounter: Long = -1L
 
     /** Consecutive apply attempts that the reload path declined (usually a handover/stop race). */
     @Volatile
@@ -88,12 +83,15 @@ internal object AdaptiveTuningEngine {
         applyFailures = 0
         retryAfter = 0L
         networkKey = NetworkEnvironment.currentKey(context)
-        lastByteCounter = byteCounter()
+        // F4: the collector owns the byte baseline and the signal window; a start is one successful attempt.
+        AdaptiveMetricsCollector.reset()
+        AdaptiveMetricsCollector.onConnectAttempt(success = true)
         start(context)
     }
 
     fun onStartFailure() {
         startFailures += 1
+        AdaptiveMetricsCollector.onConnectAttempt(success = false)
     }
 
     /** Called on a real upstream change (NetworkMonitor) — pins die and the record scope follows the network. */
@@ -106,7 +104,8 @@ internal object AdaptiveTuningEngine {
         DnsPinStore.invalidateAll()
         pending = null
         NetworkTuningStore.clearPending()
-        lastByteCounter = byteCounter()
+        // F4: a new upstream means a new byte baseline and a fresh signal window.
+        AdaptiveMetricsCollector.reset()
     }
 
     fun tick() {
@@ -142,6 +141,8 @@ internal object AdaptiveTuningEngine {
             is AdaptiveTuningCoordinator.Step.Demote -> {
                 LogUtil.w(AppConfig.TAG, "Adaptive engine: demote (${step.reason})")
                 NetworkTuningStore.recordWatchdog(networkKey, now)
+                // F4: a broken link on this network also switches automatic fake DNS off here (and only here).
+                NetworkTuningStore.demoteFakeDns(networkKey, now)
                 pending = null
             }
 
@@ -289,20 +290,18 @@ internal object AdaptiveTuningEngine {
         }
     }
 
+    /**
+     * One sample for this tick: the collector's measured window (TTFB, success rate, loss, stall, byte delta) plus
+     * the engine-local start-failure streak.
+     *
+     * Nothing is inferred here. A window without measurements carries [AdaptiveWatchdog.Metrics.UNKNOWN], so silence
+     * cannot confirm a value (the old code did exactly that by hard-coding a healthy window).
+     */
     private fun sample(): AdaptiveSample {
-        val current = byteCounter()
-        val previous = lastByteCounter
-        lastByteCounter = current
-        if (previous < 0 || current < previous) {
-            return AdaptiveSample(AdaptiveWatchdog.Metrics.UNKNOWN, bytes = 0, evidence = false)
-        }
-        val delta = current - previous
-        // Only two signals exist in this build: the core's start outcome and a UID-level traffic delta. The delta is
-        // aggregate (it also counts background app traffic), so it is used as "the device kept moving bytes" and never
-        // as a success rate, TTFB or stall measurement. The missing signals stay `null`; a zero here would have been
-        // read as a healthy window.
-        val metrics = AdaptiveWatchdog.Metrics(startFailures = startFailures)
-        return AdaptiveSample(metrics, bytes = delta, evidence = delta > 0)
+        val sampled = AdaptiveMetricsCollector.sample()
+        return sampled.copy(
+            watchdog = sampled.watchdog.copy(startFailures = startFailures)
+        )
     }
 
     /**
@@ -317,9 +316,4 @@ internal object AdaptiveTuningEngine {
         if (SettingsManager.isUsingHevTun()) return false
         return !SettingsManager.isRootMode()
     }
-
-    private fun byteCounter(): Long = runCatching {
-        TrafficStats.getUidRxBytes(Process.myUid()).coerceAtLeast(0L) +
-                TrafficStats.getUidTxBytes(Process.myUid()).coerceAtLeast(0L)
-    }.getOrDefault(0L)
 }

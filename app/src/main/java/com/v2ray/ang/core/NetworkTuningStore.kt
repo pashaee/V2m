@@ -210,6 +210,32 @@ internal object NetworkTuningStore {
         return updated
     }
 
+    /** True while [param] is demoted for [networkKey] (a value that broke on this link). */
+    fun isDemoted(networkKey: String, param: TuningPolicy.Param, now: Long): Boolean {
+        val held = load(networkKey).demoted[param] ?: return false
+        return now < held.until
+    }
+
+    /**
+     * F4: fake DNS broke on this network — keep it off there for the demote hold.
+     *
+     * Called when the watchdog demotes a link: the value is removed from the learned set and held as demoted, so the
+     * next config build on *this* network leaves fake DNS out (`FakeDnsPolicy.isAutoActive`). Other networks are
+     * unaffected, and the automatic decision returns after [TuningPolicy.DEMOTE_HOLD_MS].
+     */
+    fun demoteFakeDns(networkKey: String, now: Long): Boolean = runCatching {
+        val record = load(networkKey)
+        val updated = record.copy(
+            values = record.values - TuningPolicy.Param.FAKE_DNS,
+            demoted = record.demoted + (
+                    TuningPolicy.Param.FAKE_DNS to
+                            TuningPolicy.Demoted("true", now + TuningPolicy.DEMOTE_HOLD_MS)
+                    ),
+            lastChangeAt = now,
+        )
+        save(updated)
+    }.getOrElse { false }
+
     /** Applies a watchdog signal (stall / TTFB spike / CF error spike). */
     fun recordWatchdog(networkKey: String, now: Long): TuningPolicy.Record {
         val updated = TuningPolicy.onWatchdogFailure(load(networkKey), now)

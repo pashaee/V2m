@@ -1,17 +1,33 @@
 package com.v2ray.ang.core
 
 /**
- * C2 wiring: per-network fake DNS.
+ * C2 wiring / F4: per-network fake DNS.
  *
  * Fake DNS is only safe when the DNS module is on, and it must never be applied to the proxy server's own
- * hostname (the core would hand a fake address to the socket that carries the tunnel). The engine may enable it
- * per network through `TuningPolicy.Param.FAKE_DNS`; the user preference stays an explicit opt-in on top.
+ * hostname (the core would hand a fake address to the socket that carries the tunnel).
+ *
+ * F4 made it **automatic**: in adaptive mode it is on for every network the user has not explicitly configured,
+ * without a toggle, and the engine switches it off for a network whose `FAKE_DNS` value the watchdog demoted (the
+ * link where it broke). The explicit user preference still wins, and conservative/manual presets never auto-enable.
  */
 internal object FakeDnsPolicy {
 
-    /** The user pref or a learned `FAKE_DNS=true` enables it, but only while the DNS module itself is on. */
-    fun isActive(localDnsEnabled: Boolean, userEnabled: Boolean, tunedEnabled: Boolean): Boolean =
-        localDnsEnabled && (userEnabled || tunedEnabled)
+    /**
+     * The user pref, a learned `FAKE_DNS=true` or the automatic adaptive decision enables it — but only while the
+     * DNS module itself is on.
+     */
+    fun isActive(
+        localDnsEnabled: Boolean,
+        userEnabled: Boolean,
+        tunedEnabled: Boolean,
+        autoEnabled: Boolean = false,
+    ): Boolean = localDnsEnabled && (userEnabled || tunedEnabled || autoEnabled)
+
+    /**
+     * The automatic per-network verdict: adaptive mode turns it on unless this network demoted it. A demotion is
+     * how "the tunnel broke with fake DNS on this network" is remembered without touching any other network.
+     */
+    fun isAutoActive(adaptive: Boolean, demoted: Boolean): Boolean = adaptive && !demoted
 
     /**
      * True when [domain] may receive a fake address.

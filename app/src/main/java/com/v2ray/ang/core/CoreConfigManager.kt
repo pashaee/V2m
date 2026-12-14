@@ -735,7 +735,7 @@ object CoreConfigManager {
         // HI-05: decide the resolver bootstrap once and use it for both the DNS block and the hijack gate.
         val dnsPlan = buildDnsBootstrapPlan()
         configureDns(configContext, v2rayConfig, dnsPlan)
-        configureLocalDns(configContext, v2rayConfig, allowHijack = dnsPlan.unresolvedHosts.isEmpty())
+        configureLocalDns(configContext, v2rayConfig, allowHijack = dnsPlan.unresolvedHosts.isEmpty(), tuning = tuning)
         publishHijackSkipNoticeIfNeeded(configContext, dnsPlan)
         configureRootModeDns(v2rayConfig)
 
@@ -1025,7 +1025,12 @@ object CoreConfigManager {
     }
 
     /**
-     * Enable fake DNS when local DNS and fake DNS are both enabled.
+     * Enable fake DNS for this build.
+     *
+     * F4: the decision is per network and automatic — adaptive mode + local DNS + a network that did not demote it
+     * (`FakeDnsPolicy.isAutoActive`) — with the user toggle still honoured. The core's own server hostnames are
+     * pinned in `dns.hosts` afterwards (`ensureServerHostPinned`) and are filtered out of the `fakedns` domain list
+     * (`configureLocalDns`), so the socket that carries the tunnel never receives a fake address.
      */
     private fun configureFakeDns(v2rayConfig: V2rayConfig, tuning: BuildTuning) {
         if (isFakeDnsActive(tuning)) {
@@ -1042,8 +1047,10 @@ object CoreConfigManager {
         val user = MmkvManager.decodeSettingsBool(AppConfig.PREF_FAKE_DNS_ENABLED) == true
         val tuned = tuning.adaptive &&
                 tuning.value(TuningPolicy.Param.FAKE_DNS) == "true"
-        return FakeDnsPolicy.isActive(local, user, tuned)
+        val auto = FakeDnsPolicy.isAutoActive(tuning.adaptive, tuning.fakeDnsDemoted)
+        return FakeDnsPolicy.isActive(local, user, tuned, auto)
     }
+
     /**
      * Configure local DNS inbounds, outbounds, and routing rules.
      */
@@ -1051,6 +1058,7 @@ object CoreConfigManager {
         configContext: CoreConfigContext,
         v2rayConfig: V2rayConfig,
         allowHijack: Boolean,
+        tuning: BuildTuning,
     ) {
         if (MmkvManager.decodeSettingsBool(AppConfig.PREF_LOCAL_DNS_ENABLED) != true) {
             return
@@ -1063,7 +1071,7 @@ object CoreConfigManager {
             return
         }
 
-        if (MmkvManager.decodeSettingsBool(AppConfig.PREF_FAKE_DNS_ENABLED) == true) {
+        if (isFakeDnsActive(tuning)) {
             val geositeCn = arrayListOf(AppConfig.GEOSITE_CN)
             val routingDomains = configContext.routingDomainRules
                 .asSequence()
@@ -1071,7 +1079,13 @@ object CoreConfigManager {
                 .flatMap { it.domain.asSequence() }
                 .distinct()
                 .toList()
-            val finalDomain = geositeCn + routingDomains
+            // F4: the tunnel's own server hostname must never be resolved by the fake pool, even if a routing rule
+            // happens to list it. `dns.hosts` pins it to a real address; this filter keeps it out of the fake list.
+            val serverHosts = FakeDnsPolicy.serverHosts(
+                configContext.resolvedOutbounds.flatMap { it.resolvedProfiles }.map { it.server }
+            )
+            val finalDomain = (geositeCn + routingDomains)
+                .filterNot { domain -> domain.trim().lowercase().trimEnd('.') in serverHosts }
             v2rayConfig.dns?.servers?.add(
                 0,
                 V2rayConfig.DnsBean.ServersBean(

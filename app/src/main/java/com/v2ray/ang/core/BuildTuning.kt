@@ -17,6 +17,11 @@ internal data class BuildTuning(
     val mtuHint: Int?,
     val adaptive: Boolean,
     val values: Map<TuningPolicy.Param, String>,
+    /**
+     * F4: this network demoted fake DNS (a link where it broke), so the automatic fake-DNS decision is off here.
+     * Computed once with the rest of the snapshot, so the whole build sees one consistent verdict.
+     */
+    val fakeDnsDemoted: Boolean = false,
 ) {
 
     fun value(param: TuningPolicy.Param): String? = values[param]
@@ -40,7 +45,12 @@ internal data class BuildTuning(
             } else {
                 emptyMap()
             }
-            return BuildTuning(networkKey, mtuHint, adaptive, values)
+            val fakeDnsDemoted = adaptive && NetworkTuningStore.isDemoted(
+                networkKey = networkKey,
+                param = TuningPolicy.Param.FAKE_DNS,
+                now = System.currentTimeMillis(),
+            )
+            return BuildTuning(networkKey, mtuHint, adaptive, values, fakeDnsDemoted)
         }
     }
 }

@@ -1,14 +1,15 @@
 package com.v2ray.ang.core
 
 /**
- * C3 wiring: the live-metric seam between the (Android) collector and the pure coordinator.
+ * C3 wiring / F4: the live-metric seam between the (Android) collector and the pure coordinator.
  *
  * The collector is deliberately the *only* Android part: it samples cheap, already-available counters (outbound
- * traffic deltas and the core's start outcome). No per-packet Kotlin is involved. Tests inject a fake source.
+ * traffic deltas, the core's start outcome, the real-ping result) and the pure window arithmetic lives in
+ * [AdaptiveSignals]. No per-packet Kotlin is involved. Tests inject a fake source.
  *
- * Phase 3: the collector produces **two** signals (the core's start outcome and a UID-level traffic delta); the other
- * watchdog fields stay `null` and are never read as zero. [AdaptiveSample.NONE] therefore carries
- * [AdaptiveWatchdog.Metrics.UNKNOWN], not a "healthy" window — an absent sample must not confirm anything.
+ * F4: the collector now produces all four owner-requested signals (TTFB, stall, success rate and a probe-loss
+ * proxy); a signal that was not measured stays `null` and is never read as zero. [AdaptiveSample.NONE] therefore
+ * carries [AdaptiveWatchdog.Metrics.UNKNOWN], not a "healthy" window — an absent sample must not confirm anything.
  */
 internal data class AdaptiveSample(
     val watchdog: AdaptiveWatchdog.Metrics,
