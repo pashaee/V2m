@@ -201,7 +201,29 @@ data class V2rayConfig(
                 var dialerProxy: String? = null,
                 var domainStrategy: String? = null,
                 var happyEyeballs: HappyEyeballsBean? = null,
-            )
+                /**
+                 * Dial-mode of the core, e.g. `Decoy222.auto.chatgpt.com`.
+                 *
+                 * Written only by [com.v2ray.ang.core.CoreOutboundBuilder.applyGlobalDecoy222] and removed
+                 * again by [com.v2ray.ang.core.CoreOutboundBuilder.removeGlobalDecoy222] for the share,
+                 * speedtest and proxy-chain paths. Without the field Gson would silently drop the string.
+                 */
+                var dialMode: String? = null,
+            ) {
+                // Bookkeeping for the global Decoy222 dialMode. These are not part of the core config:
+                // `@Transient` keeps them out of the JSON and the data-class equality used below.
+                /** The exact dialMode the global setting installed, `null` when it installed none. */
+                @Transient
+                internal var globalDecoy222DialMode: String? = null
+
+                /** True when the global setting had to create `sockopt` itself (it must vanish again). */
+                @Transient
+                internal var globalDecoy222CreatedSockopt: Boolean = false
+
+                /** The profile's own dialMode (oob/ttl) that the global Decoy222 replaced. */
+                @Transient
+                internal var globalDecoy222ReplacedDialMode: String? = null
+            }
 
             data class HappyEyeballsBean(
                 var prioritizeIPv6: Boolean? = null,

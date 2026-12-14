@@ -402,6 +402,27 @@ object AppConfig {
     const val REALITY = "reality"
     const val HEADER_TYPE_HTTP = "http"
 
+    // ── DECOY phase: SNI-spoofing (Decoy222) ────────────────────────────────────────────────────────────
+    /**
+     * The decoy name Xray puts in the throw-away ClientHello (`sockopt.dialMode = "Decoy222.auto.<sni>"`).
+     *
+     * It is a build constant, not a user preference: this phase ships **no** UI, no settings row and no
+     * backup entry, and no preference key is read or written for the decoy name.
+     * `chatgpt.com` is the value the reference implementation has been measured with and is reachable on
+     * Iranian mobile networks.
+     */
+    const val DEFAULT_DECOY222_SNI = "chatgpt.com"
+
+    /**
+     * DECOY phase: the global Decoy222 dialMode is **on by default for VLESS profiles** and for nothing else.
+     *
+     * It is an internal constant rather than a preference on purpose (no `pref_decoy222_*` key exists). A
+     * REALITY profile is skipped: it carries its own camouflage SNI and must stay byte-for-byte as written.
+     * The string only ever reaches the core when the bundled core proved it understands the `Decoy222`
+     * dialect (see [com.v2ray.ang.core.Decoy222Capability]).
+     */
+    internal const val DECOY222_ENABLED_FOR_VLESS = true
+
     const val UNIDENTIFIED_PACKAGE = "__unknown_app__"
 
     val DNS_ALIDNS_ADDRESSES = arrayListOf("223.5.5.5", "223.6.6.6", "2400:3200::1", "2400:3200:baba::1")
