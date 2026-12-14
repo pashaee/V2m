@@ -117,7 +117,9 @@ class DecoyPtrCacheTest {
     fun theCacheKeyIsNamespacedAndTheEntryIsNeverBackedUp() {
         val key = DecoyPtrScope.storeKey(netA, pointer)
         assertTrue(key.startsWith(DecoyPtrScope.PREFIX))
-        assertFalse("the raw domain must not be in the key", key.contains("v2masters"))
+        val decoded = decodeDecoyPointer()
+        assertFalse("the raw domain must not be in the key", key.contains(decoded))
+        assertFalse("no label of the domain may leak into the key", key.contains(decoded.split('.')[1]))
         assertFalse(BackupManager.exportsSetting(key))
         assertFalse(BackupManager.exportsSetting("net_ptr_abcdef"))
     }

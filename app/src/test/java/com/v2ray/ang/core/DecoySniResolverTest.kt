@@ -183,7 +183,7 @@ class DecoySniResolverTest {
             offset += 1 + length
         }
         offset += 1
-        assertEquals(listOf("sni", "v2masters", "ru"), labels)
+        assertEquals(decodeDecoyPointer().split('.'), labels)
         assertEquals(DecoyDnsWire.TYPE_CNAME, u16(query, offset))
         assertEquals(1, u16(query, offset + 2))
     }
