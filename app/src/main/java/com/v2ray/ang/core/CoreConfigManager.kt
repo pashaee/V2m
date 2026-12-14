@@ -53,8 +53,11 @@ object CoreConfigManager {
 
     /**
      * Build the runtime configuration for normal startup.
+     *
+     * @param forShare leaves the global Decoy222 dialMode out: a shared config would carry it to a client
+     *        that has no switch to turn it back off, and to a core that may not know the dialect at all.
      */
-    fun getV2rayConfig(context: Context, guid: String): ConfigResult {
+    fun getV2rayConfig(context: Context, guid: String, forShare: Boolean = false): ConfigResult {
         try {
             val serverConfig = MmkvManager.decodeServerConfig(guid)
             // V2M-A02: a policy group is loaded (never deleted) but refused with an explicit message. Building a
@@ -89,7 +92,9 @@ object CoreConfigManager {
                 return buildV2rayCustomConfig(configContext)
             }
             LogUtil.i(AppConfig.TAG, "Config path: unified for '${serverConfig?.remarks}'")
-            return toConfigResult(configContext, buildUnifiedConfig(configContext))
+            val v2rayConfig = buildUnifiedConfig(configContext)
+            if (forShare) stripGlobalDecoy222(v2rayConfig.outbounds)
+            return toConfigResult(configContext, v2rayConfig)
         } catch (e: Exception) {
             LogUtil.e(AppConfig.TAG, "Failed to get V2ray config", e)
             return ConfigResult(
@@ -863,9 +868,7 @@ object CoreConfigManager {
         chainOutbounds.forEachIndexed { index, outbound ->
             outbound.tag = chainTags[index]
         }
-        for (i in 0 until chainOutbounds.size - 1) {
-            chainOutbounds[i].ensureSockopt().dialerProxy = chainOutbounds[i + 1].tag
-        }
+        linkChainDialers(chainOutbounds)
 
         if (prepend) {
             v2rayConfig.outbounds.addAll(0, chainOutbounds)
@@ -873,6 +876,29 @@ object CoreConfigManager {
             v2rayConfig.outbounds.addAll(chainOutbounds)
         }
         chainOutbounds.forEach { existingTags.add(it.tag) }
+    }
+
+    /**
+     * Wire the hops of a proxy chain: every hop but the last dials through the next one.
+     *
+     * DECOY phase: a hop dialed through another outbound has no raw socket of its own, so the core cannot
+     * run Decoy222 on it — the global dialMode is taken off that hop (the last hop keeps it).
+     */
+    internal fun linkChainDialers(chainOutbounds: List<V2rayConfig.OutboundBean>) {
+        for (i in 0 until chainOutbounds.size - 1) {
+            chainOutbounds[i].ensureSockopt().dialerProxy = chainOutbounds[i + 1].tag
+            CoreOutboundBuilder.removeGlobalDecoy222(chainOutbounds[i])
+        }
+    }
+
+    /**
+     * DECOY phase: strip the global Decoy222 dialMode from every outbound.
+     *
+     * Used by the paths that must never carry it: the shared config (`forShare`), the latency-test config
+     * (an extra hop measurement would inflate "real ping") and any caller that needs a transport-only shape.
+     */
+    internal fun stripGlobalDecoy222(outbounds: List<V2rayConfig.OutboundBean>) {
+        outbounds.forEach { CoreOutboundBuilder.removeGlobalDecoy222(it) }
     }
 
     /**
@@ -886,6 +912,8 @@ object CoreConfigManager {
         v2rayConfig.fakedns = null
         v2rayConfig.stats = null
         v2rayConfig.policy = null
+        // DECOY phase: the decoy costs a hop measurement per server and this config never keeps a tunnel.
+        stripGlobalDecoy222(v2rayConfig.outbounds)
         v2rayConfig.outbounds.forEach { key -> key.mux = null }
     }
 

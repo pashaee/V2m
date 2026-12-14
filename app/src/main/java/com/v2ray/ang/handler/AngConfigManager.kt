@@ -161,7 +161,9 @@ object AngConfigManager {
     fun shareFullContent2Clipboard(context: Context, guid: String?): Int {
         try {
             if (guid == null) return -1
-            val result = CoreConfigManager.getV2rayConfig(context, guid)
+            // DECOY phase: the shared config is built for someone else's core, so it never carries the
+            // global Decoy222 dialMode (they have no switch to turn it off).
+            val result = CoreConfigManager.getV2rayConfig(context, guid, forShare = true)
             if (result.status) {
                 Utils.setClipboard(context, result.content)
             } else {
