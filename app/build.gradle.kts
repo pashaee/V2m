@@ -185,6 +185,11 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
+            // V2M-A01: libgojni.so is shipped by exactly one source — libv2ray.aar (jni/<abi>/libgojni.so).
+            // The loose app/libs/<abi>/libgojni.so copies were removed so arm/armv7 and x86/x86_64 cannot end up
+            // with two different Go cores (and so a future duplicate fails loudly instead of being silently
+            // resolved by a pickFirst rule). The remaining loose libs (libaether, libhev, libmmkv, ...) stay
+            // under sourceSets.main.jniLibs.srcDirs("libs").
         }
     }
 

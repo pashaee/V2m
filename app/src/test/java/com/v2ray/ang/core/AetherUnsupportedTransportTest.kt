@@ -83,9 +83,17 @@ class AetherUnsupportedTransportTest {
                 !File(libs, "$abi/liblyrebird.so").exists()
             )
         }
-        // The libraries the app actually needs must still be there.
-        listOf("libgojni.so", "libaether.so", "libmmkv.so").forEach { required ->
+        // The libraries the app actually needs must still be there. `libgojni.so` is no longer a loose file: F1
+        // made `libv2ray.aar` its only source, so it is asserted through the AAR instead (see NativePayloadTest).
+        listOf("libaether.so", "libmmkv.so").forEach { required ->
             assertTrue("$required must stay", File(libs, "arm64-v8a/$required").exists())
         }
+        listOf("arm64-v8a", "armeabi-v7a").forEach { abi ->
+            assertTrue(
+                "libgojni.so must not be loose under libs/ ($abi)",
+                !File(libs, "$abi/libgojni.so").exists()
+            )
+        }
+        assertTrue("libv2ray.aar must ship the core", File(libs, "libv2ray.aar").isFile)
     }
 }
