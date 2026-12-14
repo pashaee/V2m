@@ -95,6 +95,57 @@ internal object TuningRecordCodec {
 }
 
 /**
+ * DECOY-PTR: one cached pointer answer (`pointer domain -> CNAME target`).
+ *
+ * `expiresAt` is already the capped value (`min(recordTTL, DECOY_PTR_TTL_CAP_MS)`), so a reader only has to
+ * compare it with the current clock.
+ */
+internal data class DecoyPtrEntry(val target: String, val expiresAt: Long)
+
+/**
+ * DECOY-PTR: encode/decode of the cached pointer answer.
+ *
+ * Kept pure (MMKV access is a thin wrapper in [NetworkTuningStore]) so the TTL rule is testable on a plain JVM.
+ * A malformed or expired entry decodes as `null`, which only costs one new lookup.
+ */
+internal object DecoyPtrCodec {
+
+    fun encode(target: String, expiresAt: Long): String = "$target|$expiresAt"
+
+    fun decode(raw: String?, now: Long): DecoyPtrEntry? {
+        val value = raw?.trim().orEmpty()
+        if (value.isEmpty()) return null
+        val separator = value.lastIndexOf('|')
+        if (separator <= 0 || separator == value.lastIndex) return null
+        val target = value.substring(0, separator).trim()
+        val expiresAt = value.substring(separator + 1).toLongOrNull() ?: return null
+        if (target.isEmpty() || expiresAt <= now) return null
+        return DecoyPtrEntry(target, expiresAt)
+    }
+}
+
+/**
+ * DECOY-PTR: storage key of one cached answer.
+ *
+ * The network is part of the key so an answer learned on network A is never authoritative on network B, and
+ * the pointer is hashed so the key stays short and log-safe. The whole namespace is bookkeeping and is not in
+ * the backup allow-list, i.e. a restore never imports another device's pointer answer.
+ */
+internal object DecoyPtrScope {
+
+    const val PREFIX = "net_ptr_"
+
+    fun storeKey(networkKey: String, pointer: String): String =
+        PREFIX + networkKey.removePrefix(NetworkIdentity.PREFIX) + "_" + shortHash(pointer)
+
+    private fun shortHash(value: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(value.trim().lowercase().toByteArray(Charsets.UTF_8))
+        return buildString(8) { for (i in 0 until 4) append("%02x".format(digest[i])) }
+    }
+}
+
+/**
  * Per-network persistence and the public API of the adaptive engine.
  *
  * Records live in MMKV under `net_tune_<hash>` ([NetworkIdentity.storeKey]) and are never exported: a restored
@@ -129,6 +180,72 @@ internal object NetworkTuningStore {
         MmkvManager.encodeSettings(NetworkIdentity.storeKey(networkKey), "")
         true
     }.getOrElse { false }
+
+    // ── DECOY-PTR: per-network cache of the pointer's CNAME target ────────────────────────────────────────────
+
+    /**
+     * DECOY-PTR: storage seam for the pointer cache.
+     *
+     * MMKV is the production implementation; the JVM tests inject an in-memory map so TTL/expiry/invalidation
+     * can be exercised without an Android runtime (same pattern as [DnsPinStore.Storage]).
+     */
+    internal interface DecoyPtrStorage {
+        fun read(key: String): String?
+        fun write(key: String, value: String?)
+    }
+
+    private object MmkvDecoyPtrStorage : DecoyPtrStorage {
+        override fun read(key: String): String? = MmkvManager.decodeSettingsString(key)
+        override fun write(key: String, value: String?) {
+            MmkvManager.encodeSettings(key, value.orEmpty())
+        }
+    }
+
+    @Volatile
+    private var decoyPtrStorage: DecoyPtrStorage = MmkvDecoyPtrStorage
+
+    /** Test hook: installs an isolated storage; `null` restores MMKV. */
+    internal fun useDecoyPtrStorageForTest(replacement: DecoyPtrStorage?) {
+        decoyPtrStorage = replacement ?: MmkvDecoyPtrStorage
+    }
+
+    /**
+     * The cached CNAME target for [pointer] on [networkKey], or `null` when there is none / it expired.
+     *
+     * The answer is only ever *read* here; validation of the name (a bogon or an IP is never used) stays in
+     * [DecoySniResolver], so a corrupted MMKV entry cannot reach the core.
+     */
+    fun loadDecoyPtr(networkKey: String, pointer: String, now: Long): DecoyPtrEntry? = runCatching {
+        DecoyPtrCodec.decode(decoyPtrStorage.read(DecoyPtrScope.storeKey(networkKey, pointer)), now)
+    }.getOrNull()
+
+    /**
+     * Caches one validated answer for `ttlMs` (already capped by the caller), scoped to this network.
+     *
+     * A zero/negative TTL is not cached: an answer with TTL 0 is still used for the current build, it just must
+     * not outlive it.
+     */
+    fun saveDecoyPtr(
+        networkKey: String,
+        pointer: String,
+        target: String,
+        ttlMs: Long,
+        now: Long,
+    ): Boolean {
+        if (target.isBlank() || ttlMs <= 0L) return false
+        return runCatching {
+            decoyPtrStorage.write(
+                DecoyPtrScope.storeKey(networkKey, pointer),
+                DecoyPtrCodec.encode(target, now + ttlMs),
+            )
+            true
+        }.getOrElse { false }
+    }
+
+    /** Drops the cached answer (TTL expiry is handled on read; this is for a failed decoy start / re-resolve). */
+    fun invalidateDecoyPtr(networkKey: String, pointer: String) {
+        runCatching { decoyPtrStorage.write(DecoyPtrScope.storeKey(networkKey, pointer), "") }
+    }
 
     /**
      * The capability verdict the engine is allowed to trust.

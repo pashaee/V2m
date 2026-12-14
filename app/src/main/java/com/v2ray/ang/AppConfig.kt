@@ -423,6 +423,40 @@ object AppConfig {
      */
     internal const val DECOY222_ENABLED_FOR_VLESS = true
 
+    /**
+     * DECOY-PTR: the owner-controlled pointer domain whose **CNAME target** is the decoy SNI.
+     *
+     * The owner changes the target in the DNS panel (Cloudflare: CNAME, proxy **off**, TTL 60–300 s) and the
+     * app follows it without an update. The pointer itself is never used as the decoy; only its validated
+     * CNAME target is (see [com.v2ray.ang.core.DecoySniResolver]).
+     */
+    const val DECOY_POINTER_DOMAIN = "sni.v2masters.ru"
+
+    /**
+     * DECOY-PTR: resolvers tried **in order** (Iranian first, global last).
+     *
+     * The lookup is a direct UDP query from the daemon before the tunnel exists, so it never depends on the
+     * core being up and never runs per packet.
+     */
+    val DECOY_RESOLVERS = listOf("217.218.155.155", "217.218.127.127", "8.8.8.8")
+
+    /** DECOY-PTR: per-resolver budget; short on purpose so a blocked resolver cannot delay a start. */
+    const val DECOY_RESOLVE_TIMEOUT_MS = 500L
+
+    /**
+     * DECOY-PTR: hard budget for the whole resolver chain (three resolvers × 500 ms).
+     *
+     * This keeps the first build on a network — and in particular the handover reload, whose build is bounded
+     * to 3 s — inside its watchdog; after that the per-network cache answers instantly.
+     */
+    const val DECOY_RESOLVE_BUDGET_MS = 1_500L
+
+    /**
+     * DECOY-PTR: the cache never outlives this, even when the DNS record's TTL is longer:
+     * `TTL = min(recordTTL, cap)`. A pointer change in the panel is therefore picked up within minutes.
+     */
+    const val DECOY_PTR_TTL_CAP_MS = 300_000L
+
     const val UNIDENTIFIED_PACKAGE = "__unknown_app__"
 
     val DNS_ALIDNS_ADDRESSES = arrayListOf("223.5.5.5", "223.6.6.6", "2400:3200::1", "2400:3200:baba::1")
