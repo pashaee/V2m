@@ -8,7 +8,7 @@ This project is powered by a custom-modified **Xray-core**, developed and mainta
 
 ## ✨ Key Features & Improvements
 
-*   **Advanced Fragmentation:** Built-in support for TCP/TLS fragmentation (finalmask) to effectively bypass SNI blocking and strict DPIs.
+*   **Fragment policy (hard ban):** TCP/TLS fragmentation and UDP-noise masks are deliberately never emitted in this build; they are stripped from every config (unified and Custom JSON) because they break ClientHello/QUIC on Iranian networks.
 *   **Unsafe Fingerprint Support:** Fully supports the `unsafe` uTLS fingerprint for maximum camouflage and bypassing client hello analysis.
 *   **Smart Routing:** Intelligent injection of core settings without breaking default VPN policies (Per-App proxy, Local DNS, etc. remain fully functional).
 *   **Modern UI:** Rebuilt and customized User Interface for a better, smoother experience.
@@ -25,7 +25,7 @@ This project is powered by a custom-modified **Xray-core**, developed and mainta
 
 ## ✨ قابلیت‌ها و تغییرات کلیدی
 
-*   **پشتیبانی از Fragment (قطعه‌بندی):** دارای سیستم داخلی فرگمنت برای دور زدن فیلترینگ SNI و عبور از فایروال‌های پیشرفته.
+*   **سیاست Fragment (ممنوعیت قطعی):** Fragment و UDP-noise در این نسخه عمداً هرگز ارسال نمی‌شوند و از تمام کانفیگ‌ها (unified و Custom JSON) حذف می‌شوند، چون ClientHello/QUIC را در شبکه‌های ایران خراب می‌کنند.
 *   **فینگرپرینت Unsafe:** پشتیبانی از فینگرپرینت `unsafe` جهت مخفی‌سازی بهتر ترافیک و شبیه‌سازی دقیق‌تر کلاینت‌ها.
 *   **تزریق هوشمند کانفیگ:** حفظ تمامی عملکردهای پیش‌فرض برنامه (مثل تونل‌زنی اسپلیت/Per-App Proxy و DNSهای محلی) در کنار اعمال تنظیمات سفارشی کاربر.
 *   **رابط کاربری اختصاصی:** طراحی مدرن، روان و اختصاصی منوها و صفحه‌ی اصلی.
