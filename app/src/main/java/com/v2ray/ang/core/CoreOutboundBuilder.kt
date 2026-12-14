@@ -48,6 +48,12 @@ object CoreOutboundBuilder {
         outbound ?: return null
         val ret = updateOutboundWithGlobalSettings(outbound, tuning)
         if (!ret) return null
+        // DECOY phase: after the global socket options exist, so the decoy only adds `dialMode` to a
+        // sockopt that already carries keep-alive/TFO. An Aether outbound only dials loopback and is
+        // never given a decoy (see applyGlobalDecoy222).
+        if (profileItem.configType != EConfigType.AETHER) {
+            applyGlobalDecoy222(outbound, profileItem, Decoy222Capability.isSupported())
+        }
         return outbound
     }
 
@@ -154,6 +160,113 @@ object CoreOutboundBuilder {
             return false
         }
         return true
+    }
+
+    // ── DECOY phase: global SNI-spoofing (Decoy222) ──────────────────────────────────────────────────────
+
+    /** The core's dialMode dialect name: `Decoy222.[strict.][<method>.]<drop>.<decoy>`. */
+    private const val DECOY222_DIAL_MODE = "Decoy222"
+
+    /** Longest legal name in presentation form. */
+    private const val DECOY222_MAX_NAME_LENGTH = 253
+
+    /** One DNS label: 1–63 chars, ASCII alphanumerics with inner hyphens only. */
+    private val decoy222DomainLabel = Regex("[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
+
+    /**
+     * Validates a decoy name exactly the way the core does before it accepts `Decoy222.*`.
+     *
+     * The core rejects an invalid name at **config load** time, not at dial time, so a bad name would cost
+     * the user the whole tunnel. Empty/blank means "use the default"; a trailing dot is dropped.
+     *
+     * @return the name to emit, or `null` when it is not a plain ASCII host name (IP literal, empty label,
+     *         label longer than 63, name longer than 253, non-ASCII).
+     */
+    internal fun decoy222SniOrNull(raw: String?): String? {
+        val decoy = (raw?.trim().nullIfBlank() ?: AppConfig.DEFAULT_DECOY222_SNI).removeSuffix(".")
+        if (decoy.isEmpty() || decoy.length > DECOY222_MAX_NAME_LENGTH) return null
+        if (Utils.isPureIpAddress(decoy)) return null
+        if (!decoy.split('.').all { decoy222DomainLabel.matches(it) }) return null
+        return decoy
+    }
+
+    /**
+     * The decoy name to emit, with the documented fallback to [AppConfig.DEFAULT_DECOY222_SNI].
+     *
+     * There is deliberately no user preference for this in the DECOY phase (no UI, no settings row, no
+     * backup key), so the source is a build constant. The validation and the fallback are kept so that a
+     * future source (a profile field, an imported setting) cannot hand the core a name it rejects.
+     */
+    internal fun decoy222DecoyOrNull(raw: String? = null): String? {
+        decoy222SniOrNull(raw)?.let { return it }
+        // The name itself is deliberately not logged: it is only ever a diagnostic.
+        LogUtil.d(AppConfig.TAG, "Decoy222: invalid decoy SNI, falling back to the default")
+        return decoy222SniOrNull(AppConfig.DEFAULT_DECOY222_SNI)
+    }
+
+    /**
+     * Adds the global Decoy222 dialMode to a VLESS outbound that carries stream settings.
+     *
+     * The core only acts on a TCP dial whose first write is a ClientHello; a profile that has no transport
+     * of its own (WireGuard) or that only dials a loopback listener (Aether) is left untouched. It replaces
+     * a profile's `oob`/`ttl` dialMode, which the core refuses beside `Decoy222`, and keeps a profile's own
+     * `Decoy222`.
+     *
+     * @param capabilitySupported the version-keyed `decoy222` verdict; `false` means the bundled core does
+     *        not know the dialect and nothing is emitted, so the tunnel stays healthy.
+     */
+    internal fun applyGlobalDecoy222(
+        outbound: OutboundBean,
+        profileItem: ProfileItem,
+        capabilitySupported: Boolean = Decoy222Capability.isSupported(),
+    ) {
+        if (!AppConfig.DECOY222_ENABLED_FOR_VLESS) return
+        if (!capabilitySupported) return
+        // Aether runs outside Xray: its outbound only reaches its own core on loopback.
+        if (profileItem.configType == EConfigType.AETHER) return
+        // DECOY phase scope: VLESS only. VMess/Trojan/SS/… keep exactly the config they had.
+        if (profileItem.configType != EConfigType.VLESS) return
+        // REALITY carries its own camouflage; the path must stay byte-for-byte as written.
+        if (profileItem.security?.trim()?.equals(AppConfig.REALITY, ignoreCase = true) == true) return
+        // WireGuard outbounds are built without stream settings and stay that way.
+        val stream = outbound.streamSettings ?: return
+
+        // A profile's own Decoy222 wins; its oob or ttl gives way, as the core refuses them beside it.
+        val own = stream.sockopt?.dialMode
+        if (own != null && own.contains(DECOY222_DIAL_MODE, ignoreCase = true)) return
+
+        val decoy = decoy222DecoyOrNull() ?: return
+        val createdSockopt = stream.sockopt == null
+        val sockopt = outbound.ensureSockopt()
+        val dialMode = "$DECOY222_DIAL_MODE.auto.$decoy"
+        sockopt.globalDecoy222ReplacedDialMode = sockopt.dialMode
+        sockopt.dialMode = dialMode
+        sockopt.globalDecoy222DialMode = dialMode
+        sockopt.globalDecoy222CreatedSockopt = createdSockopt
+    }
+
+    /**
+     * Takes the global Decoy222 dialMode back out (share, speedtest, proxy-chain hops, latency tests).
+     *
+     * Restores the profile's own dialMode, drops a sockopt that only existed for the decoy, and is
+     * idempotent: a second and third call leave the outbound untouched.
+     */
+    internal fun removeGlobalDecoy222(outbound: OutboundBean) {
+        val stream = outbound.streamSettings ?: return
+        val sockopt = stream.sockopt ?: return
+        val addedDialMode = sockopt.globalDecoy222DialMode ?: return
+        if (sockopt.dialMode == addedDialMode) {
+            // Give back the profile's oob or ttl that the global setting replaced.
+            sockopt.dialMode = sockopt.globalDecoy222ReplacedDialMode
+            if (sockopt.globalDecoy222CreatedSockopt &&
+                sockopt == OutboundBean.StreamSettingsBean.SockoptBean()
+            ) {
+                stream.sockopt = null
+            }
+        }
+        sockopt.globalDecoy222DialMode = null
+        sockopt.globalDecoy222ReplacedDialMode = null
+        sockopt.globalDecoy222CreatedSockopt = false
     }
 
     /** Creates an initial outbound template for a protocol type. */
