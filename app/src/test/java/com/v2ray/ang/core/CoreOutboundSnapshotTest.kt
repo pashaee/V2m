@@ -30,6 +30,11 @@ class CoreOutboundSnapshotTest {
         }
     }
 
+    /** DECOY phase: the existing shapes are recorded with the decoy capability unproven (no dialMode). */
+    private class FakeCapability(private val supported: Boolean) : Decoy222CapabilityProvider {
+        override fun isSupported(): Boolean = supported
+    }
+
     private val settings = mapOf(
         AppConfig.PREF_MUX_ENABLED to true,
         AppConfig.PREF_MUX_CONCURRENCY to "8",
@@ -44,11 +49,14 @@ class CoreOutboundSnapshotTest {
     @Before
     fun setUp() {
         CoreSettings.source = FakeSource(settings)
+        // DECOY phase: nothing is emitted until the bundled core proves it knows the dialect.
+        Decoy222Capability.provider = FakeCapability(false)
     }
 
     @After
     fun tearDown() {
         CoreSettings.reset()
+        Decoy222Capability.reset()
     }
 
     private fun vlessRealityVision() = ProfileItem(
@@ -168,6 +176,16 @@ class CoreOutboundSnapshotTest {
 
     @Test
     fun trojanSnapshot() = snapshot("trojan", trojan())
+
+    /**
+     * DECOY phase: the one intentional new golden — the same VLESS+TLS+ws profile with a core that proved it
+     * understands the Decoy222 dialect. Every other golden stays untouched.
+     */
+    @Test
+    fun vlessTlsDecoy222Snapshot() {
+        Decoy222Capability.provider = FakeCapability(true)
+        snapshot("vless-tls-decoy222", vlessTlsWs())
+    }
 
     @Test
     fun customProfileIsNotConverted() {

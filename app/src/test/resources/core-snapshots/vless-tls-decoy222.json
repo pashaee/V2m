@@ -1,0 +1,39 @@
+{
+  "tag": "proxy",
+  "protocol": "vless",
+  "settings": {
+    "address": "203.0.113.11",
+    "port": 443,
+    "level": 8,
+    "id": "11111111-2222-3333-4444-555555555555",
+    "encryption": "none"
+  },
+  "streamSettings": {
+    "network": "ws",
+    "security": "tls",
+    "wsSettings": {
+      "path": "/ws",
+      "host": "cdn.example.com"
+    },
+    "tlsSettings": {
+      "allowInsecure": false,
+      "serverName": "cdn.example.com",
+      "alpn": [
+        "http/1.1"
+      ],
+      "fingerprint": "chrome"
+    },
+    "sockopt": {
+      "tcpKeepAliveIdle": 25,
+      "tcpKeepAliveInterval": 10,
+      "tcpFastOpen": false,
+      "dialMode": "Decoy222.auto.chatgpt.com"
+    }
+  },
+  "mux": {
+    "enabled": true,
+    "concurrency": 8,
+    "xudpConcurrency": 8,
+    "xudpProxyUDP443": "skip"
+  }
+}
