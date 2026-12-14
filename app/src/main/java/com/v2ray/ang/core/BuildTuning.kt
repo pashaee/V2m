@@ -1,0 +1,46 @@
+package com.v2ray.ang.core
+
+import com.v2ray.ang.handler.SettingsManager
+
+/**
+ * ME-012: immutable tuning snapshot for exactly one config build.
+ *
+ * The old code stored `buildNetworkKey`/`buildMtuHint` in mutable fields of the shared
+ * [CoreConfigManager] object and read them again halfway through the build. Two overlapping builds
+ * (e.g. a speed test and the VPN core) could then pick up each other's MTU/network tuning.
+ *
+ * A snapshot is captured once, then passed down to every consumer. Nothing here is shared, so
+ * interleaved builds cannot overwrite each other (a `@Volatile` field would not fix the pairing).
+ */
+internal data class BuildTuning(
+    val networkKey: String,
+    val mtuHint: Int?,
+    val adaptive: Boolean,
+    val values: Map<TuningPolicy.Param, String>,
+) {
+
+    fun value(param: TuningPolicy.Param): String? = values[param]
+
+    fun int(param: TuningPolicy.Param): Int? = values[param]?.toIntOrNull()
+
+    /** MTU for this build: adaptive value (clamped to the link hint) when enabled, else [base]. */
+    fun mtu(base: Int): Int {
+        if (!adaptive) return base
+        val tuned = int(TuningPolicy.Param.MTU) ?: return base
+        return MtuProbePolicy.clampToHint(tuned, mtuHint)
+    }
+
+    companion object {
+        /** Captures the snapshot at the *start* of a build, before any other build can run. */
+        fun capture(networkKey: String, mtuHint: Int?): BuildTuning {
+            val adaptive = SettingsManager.isAdaptiveTuningEnabled()
+            val mode = SettingsManager.getTuningMode()
+            val values = if (adaptive) {
+                NetworkTuningStore.valuesForBuild(networkKey, mode)
+            } else {
+                emptyMap()
+            }
+            return BuildTuning(networkKey, mtuHint, adaptive, values)
+        }
+    }
+}

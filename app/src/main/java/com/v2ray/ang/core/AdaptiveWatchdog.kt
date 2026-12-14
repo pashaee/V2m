@@ -6,29 +6,46 @@ package com.v2ray.ang.core
  * The signals are the ones a mobile link actually produces, and each one has a cheap, non-invasive source — no
  * per-packet work in Kotlin:
  *
- * | signal | source |
- * |---|---|
- * | connection success rate | share of failed `measureOutboundDelay` / connect attempts in the window |
- * | TTFB | the delay measurement itself |
- * | stall | an active connection that moved no bytes for [Thresholds.stalledMs] |
- * | core start failures | the start path (a start that fails twice is not a tuning problem, it is a broken value) |
- * | CF error class | 1015/403/1020/521/522/524 counted from the core log |
+ * | signal | source | produced today? |
+ * |---|---|---|
+ * | connection success rate | share of failed `measureOutboundDelay` / connect attempts in the window | **no** |
+ * | TTFB | the delay measurement itself | **no** |
+ * | stall | an active connection that moved no bytes for [Thresholds.stalledMs] | **no** (no active-request signal) |
+ * | core start failures | the start path (a start that fails twice is not a tuning problem, it is a broken value) | yes |
+ * | CF error class | 1015/403/1020/521/522/524 counted from the core log | **no** |
  *
- * Any breach demotes the last changed parameter and degrades the record: a stall or an error spike means the last
- * value is *worse*, not that the next probe should be tried.
+ * Phase 3: the fields with no producer are `null` — "not measured", never `0` or `100`. A missing signal must not be
+ * read as success, and a sample that measured nothing must not refresh [TuningPolicy.Record.lastVerified] as if a
+ * healthy window had been observed. Only [Metrics.startFailures] and the traffic delta in
+ * [AdaptiveTuningEngine] are real today; the rest of the table is the honest gap recorded in the phase-3 report.
+ *
+ * Any measured breach demotes the last changed parameter and degrades the record: a stall or an error spike means
+ * the last value is *worse*, not that the next probe should be tried.
  */
 internal object AdaptiveWatchdog {
 
     data class Metrics(
-        val successRatePct: Int = 100,
-        val ttfbMs: Long = 0,
-        val stalledMs: Long = 0,
+        /** Share of successful attempts in the window; `null` = not measured. */
+        val successRatePct: Int? = null,
+        /** Time to first byte of the probe target; `null` = not measured. */
+        val ttfbMs: Long? = null,
+        /** How long an *active* request moved no bytes; `null` = not measured (never inferred from silence). */
+        val stalledMs: Long? = null,
+        /** Consecutive core start failures. `0` is a real, observable value. */
         val startFailures: Int = 0,
-        val cfErrors: Int = 0,
+        /** CF error class count in the window; `null` = not measured. */
+        val cfErrors: Int? = null,
     ) {
+        /** True when at least one threshold-bearing signal was actually measured. */
+        val hasSignal: Boolean
+            get() = successRatePct != null || ttfbMs != null || stalledMs != null || cfErrors != null
+
         companion object {
-            /** A window with nothing wrong: what the baseline run looks like. */
-            val HEALTHY = Metrics()
+            /** Nothing was measured: not a healthy window and not a failure. */
+            val UNKNOWN = Metrics()
+
+            /** A window that was measured and found clean (used by tests and by an explicit quiet sample). */
+            val HEALTHY = Metrics(successRatePct = 100, ttfbMs = 0, stalledMs = 0, cfErrors = 0)
         }
     }
 
@@ -47,16 +64,16 @@ internal object AdaptiveWatchdog {
         metrics.startFailures > thresholds.maxStartFailures ->
             Signal.DEMOTE to "core start failed ${metrics.startFailures}x"
 
-        metrics.stalledMs >= thresholds.stalledMs ->
+        metrics.stalledMs != null && metrics.stalledMs >= thresholds.stalledMs ->
             Signal.DEMOTE to "no bytes for ${metrics.stalledMs}ms"
 
-        metrics.successRatePct < thresholds.minSuccessRatePct ->
+        metrics.successRatePct != null && metrics.successRatePct < thresholds.minSuccessRatePct ->
             Signal.DEMOTE to "success rate ${metrics.successRatePct}%"
 
-        metrics.ttfbMs > thresholds.maxTtfbMs ->
+        metrics.ttfbMs != null && metrics.ttfbMs > thresholds.maxTtfbMs ->
             Signal.DEMOTE to "TTFB ${metrics.ttfbMs}ms"
 
-        metrics.cfErrors > thresholds.maxCfErrors ->
+        metrics.cfErrors != null && metrics.cfErrors > thresholds.maxCfErrors ->
             Signal.DEMOTE to "CF errors ${metrics.cfErrors} in the window"
 
         else -> Signal.OK to null
@@ -67,7 +84,8 @@ internal object AdaptiveWatchdog {
      *
      * A demote is applied through [TuningPolicy.onWatchdogFailure] (which sets DEGRADED and stops probing), and a
      * healthy window is only used to *confirm* the current values — it never advances the engine on its own, because
-     * "nothing broke" is not evidence that the last probe helped.
+     * "nothing broke" is not evidence that the last probe helped. A window with **no measured signal** changes
+     * nothing at all: treating silence as a confirmation is what makes an idle phone look healthy.
      */
     fun apply(
         record: TuningPolicy.Record,
@@ -76,9 +94,10 @@ internal object AdaptiveWatchdog {
         thresholds: Thresholds = Thresholds(),
     ): Pair<TuningPolicy.Record, Signal> {
         val (signal, _) = evaluate(metrics, thresholds)
-        return when (signal) {
-            Signal.DEMOTE -> TuningPolicy.onWatchdogFailure(record, now) to Signal.DEMOTE
-            Signal.OK -> record.copy(lastVerified = now) to Signal.OK
+        return when {
+            signal == Signal.DEMOTE -> TuningPolicy.onWatchdogFailure(record, now) to Signal.DEMOTE
+            metrics.hasSignal -> record.copy(lastVerified = now) to Signal.OK
+            else -> record to Signal.OK
         }
     }
 }

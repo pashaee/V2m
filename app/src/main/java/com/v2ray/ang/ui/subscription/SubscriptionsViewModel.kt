@@ -109,7 +109,12 @@ class SubscriptionsViewModel(application: Application) : BaseViewModel(applicati
             .map { it.guid }
 
         if (subIds.isNotEmpty()) {
-            MessageHelper.sendMsg2SubscriptionService(app, SubscriptionUpdateMessage(AppConfig.MSG_SUB_UPDATE_START, false, subIds))
+            // This entry point is the user's explicit "update" action. It must fetch even when the
+            // background auto-update switch is off; auto-test is a separate post-fetch step.
+            MessageHelper.sendMsg2SubscriptionService(
+                app,
+                SubscriptionUpdateMessage(AppConfig.MSG_SUB_UPDATE_START, true, subIds)
+            )
         }
 
         toast(R.string.subscription_updater_job_tips)

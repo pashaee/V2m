@@ -86,6 +86,30 @@ internal object DnsPinStore {
         storage.write(DnsPinScope.storeKey(networkKey, host), encode(entry))
     }
 
+    /**
+     * Stores a validated answer only when no handover happened while the lookup was running.
+     *
+     * A DNS lookup that started on network A can finish after the tunnel moved to network B. Writing that answer with
+     * the *current* generation would make it look fresh on the new network and defeat the whole point of
+     * [DnsPinScope] ("a late answer of the previous network" in the phase-3 test list). The caller captures
+     * [currentGeneration] before the lookup and passes it here; a mismatch drops the write, which only costs one
+     * revalidation.
+     *
+     * @return true when the answer was stored
+     */
+    fun saveIfFresh(
+        networkKey: String,
+        host: String,
+        ips: List<String>,
+        now: Long,
+        lookupGeneration: Long,
+    ): Boolean {
+        if (ips.isEmpty()) return false
+        if (currentGeneration() != lookupGeneration) return false
+        save(networkKey, host, ips, now)
+        return true
+    }
+
     /** Test hook. */
     fun useStorageForTest(replacement: Storage) {
         storage = replacement

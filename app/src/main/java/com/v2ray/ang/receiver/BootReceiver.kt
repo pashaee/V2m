@@ -7,6 +7,8 @@ import android.net.VpnService
 import android.os.SystemClock
 import android.os.UserManager
 import com.v2ray.ang.AppConfig
+import com.v2ray.ang.core.ConnectionTimerStore
+import com.v2ray.ang.core.DaemonStatus
 import com.v2ray.ang.core.LauncherManager
 import com.v2ray.ang.handler.MmkvManager
 import com.v2ray.ang.handler.SettingsManager
@@ -65,7 +67,10 @@ class BootReceiver : BroadcastReceiver() {
             return
         }
 
-        if (SettingsManager.isVpnMode() && VpnService.prepare(appContext) != null) {
+        if (!SettingsManager.isRootMode() &&
+            SettingsManager.isVpnMode() &&
+            VpnService.prepare(appContext) != null
+        ) {
             LogUtil.w(AppConfig.TAG, "BootReceiver: VPN permission not granted, skipping auto-start")
             return
         }
@@ -80,18 +85,15 @@ class BootReceiver : BroadcastReceiver() {
 
     private fun clearStaleTimerState() {
         try {
-            MmkvManager.encodeSettings(KEY_START_TIME, "")
-            MmkvManager.encodeSettings(KEY_START_ELAPSED, "")
-            MmkvManager.encodeSettings(KEY_START_BOOT_COUNT, "")
+            ConnectionTimerStore.clear()
+            // The daemon cannot have survived a reboot; drop any stale "running" claim as well.
+            DaemonStatus.markRunning(false)
         } catch (e: Exception) {
             LogUtil.w(AppConfig.TAG, "BootReceiver: Failed to clear stale timer state", e)
         }
     }
 
     companion object {
-        private const val KEY_START_TIME = "v2m_start_time"
-        private const val KEY_START_ELAPSED = "v2m_start_elapsed"
-        private const val KEY_START_BOOT_COUNT = "v2m_start_boot_count"
         private const val DUPLICATE_BOOT_WINDOW_MS = 10_000L
 
         private val SUPPORTED_ACTIONS = setOf(

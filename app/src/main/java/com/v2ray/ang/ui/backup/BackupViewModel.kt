@@ -121,6 +121,17 @@ class BackupViewModel(application: Application) : BaseViewModel(application) {
         restoreConfiguration(cacheDir, zip, passphrase, allowLegacy = false)
     }
 
+    /**
+     * ME-004: drops the temporary restore state (selected file + in-memory passphrase).
+     *
+     * Called when the user cancels the passphrase dialog or the operation finishes; the passphrase is
+     * never written to SavedStateHandle, a bundle or a log.
+     */
+    fun cancelPendingRestore() {
+        pendingRestore = null
+        pendingPassphrase = null
+    }
+
     /** Restores the pending legacy (device-bound) dump after the user confirmed it. */
     fun confirmLegacyRestore(cacheDir: File) {
         val zip = pendingRestore
@@ -151,6 +162,7 @@ class BackupViewModel(application: Application) : BaseViewModel(application) {
 
             is BackupManager.ImportResult.LegacyRestored -> {
                 pendingRestore = null
+                pendingPassphrase = null
                 toastSuccess(getString(R.string.backup_restore_legacy_readable, result.readableProfiles))
                 if (result.readableProfiles > 0) {
                     _viewModelEvent.send(BackupViewModelEvent.RestoreSuccess)
@@ -159,6 +171,7 @@ class BackupViewModel(application: Application) : BaseViewModel(application) {
 
             is BackupManager.ImportResult.Ok -> {
                 pendingRestore = null
+                pendingPassphrase = null
                 toastSuccess(
                     getString(R.string.backup_restore_summary, result.restored, result.subscriptions)
                 )

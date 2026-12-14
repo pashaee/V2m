@@ -67,7 +67,11 @@ data class BackupAsset(
 data class BackupSettings(
     val selectedServer: String? = null,
     val selectedGroup: String? = null,
-    val startOnBoot: Boolean = false,
+    /**
+     * LO-002: `null` means "the backup has no opinion" (an old envelope without the field), which must
+     * leave the target's auto-start setting untouched. An explicit `false` is applied.
+     */
+    val startOnBoot: Boolean? = null,
     val strings: Map<String, String> = emptyMap(),
     val booleans: Map<String, Boolean> = emptyMap(),
     val stringSets: Map<String, List<String>> = emptyMap(),

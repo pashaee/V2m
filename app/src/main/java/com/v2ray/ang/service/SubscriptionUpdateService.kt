@@ -7,6 +7,7 @@ import android.os.IBinder
 import com.v2ray.ang.AppConfig
 import com.v2ray.ang.R
 import com.v2ray.ang.core.CoreNativeManager
+import com.v2ray.ang.core.SubscriptionUpdatePolicy
 import com.v2ray.ang.dto.RealPingEvent
 import com.v2ray.ang.dto.SubscriptionUpdateMessage
 import com.v2ray.ang.dto.entities.SubscriptionCache
@@ -126,11 +127,31 @@ class SubscriptionUpdateService : Service() {
             content = getString(R.string.subscription_update_updating, subItem.remarks)
         )
 
-        if (forcedUpdate || MmkvManager.decodeSettingsBool(AppConfig.PREF_UPDATE_SUBSCRIPTION, false)) {
-            AngConfigManager.updateConfigViaSub(sub)
+        val shouldUpdate = SubscriptionUpdatePolicy.shouldFetch(
+            forcedUpdate = forcedUpdate,
+            autoUpdateEnabled = MmkvManager.decodeSettingsBool(AppConfig.PREF_UPDATE_SUBSCRIPTION, false),
+        )
+        if (shouldUpdate) {
+            val result = AngConfigManager.updateConfigViaSub(sub)
+            if (!SubscriptionUpdatePolicy.fetchSucceeded(result)) {
+                // Never run the test/remove/sort phase against the old list after a failed fetch:
+                // that would look like a successful update and could delete valid profiles.
+                LogUtil.w(
+                    AppConfig.TAG,
+                    "SubscriptionUpdateService: update failed for ${subItem.remarks}; skipping test phase"
+                )
+                return
+            }
         }
 
-        if (MmkvManager.decodeSettingsBool(AppConfig.PREF_AUTO_TEST_AFTER_UPDATE_SUBSCRIPTION, false)) {
+        if (SubscriptionUpdatePolicy.shouldRunPostFetchPhase(
+                fetched = shouldUpdate,
+                autoTestEnabled = MmkvManager.decodeSettingsBool(
+                    AppConfig.PREF_AUTO_TEST_AFTER_UPDATE_SUBSCRIPTION,
+                    false
+                ),
+            )
+        ) {
             testSubscriptionServers(sub)
 
             if (MmkvManager.decodeSettingsBool(AppConfig.PREF_AUTO_REMOVE_INVALID_AFTER_TEST, false)) {

@@ -1,0 +1,87 @@
+[
+  {
+    "type": "field",
+    "outboundTag": "block",
+    "port": "443",
+    "network": "udp"
+  },
+  {
+    "type": "field",
+    "ip": [
+      "geoip:telegram"
+    ],
+    "outboundTag": "proxy"
+  },
+  {
+    "type": "field",
+    "ip": [
+      "91.108.4.0/22",
+      "91.108.8.0/22",
+      "91.108.12.0/22",
+      "91.108.16.0/22",
+      "91.108.20.0/22",
+      "91.108.56.0/22",
+      "149.154.160.0/20",
+      "185.76.151.0/24"
+    ],
+    "outboundTag": "proxy"
+  },
+  {
+    "type": "field",
+    "domain": [
+      "geosite:instagram",
+      "domain:instagram.com",
+      "domain:cdninstagram.com",
+      "domain:fbcdn.net",
+      "domain:scontent.fbcdn.net"
+    ],
+    "outboundTag": "proxy"
+  },
+  {
+    "type": "field",
+    "domain": [
+      "geosite:twitter",
+      "domain:x.com",
+      "domain:twitter.com",
+      "domain:t.co",
+      "domain:twimg.com"
+    ],
+    "outboundTag": "proxy"
+  },
+  {
+    "type": "field",
+    "ip": [
+      "geoip:ir"
+    ],
+    "outboundTag": "direct"
+  },
+  {
+    "type": "field",
+    "ip": [
+      "geoip:cn"
+    ],
+    "outboundTag": "direct"
+  },
+  {
+    "type": "field",
+    "ip": [
+      "geoip:ru"
+    ],
+    "outboundTag": "direct"
+  },
+  {
+    "type": "field",
+    "domain": [
+      "geosite:category-ads-all"
+    ],
+    "outboundTag": "block"
+  },
+  {
+    "type": "field",
+    "ip": [
+      "::/0"
+    ],
+    "outboundTag": "block",
+    "network": "tcp,udp"
+  }
+]

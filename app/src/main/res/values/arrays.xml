@@ -224,12 +224,14 @@
 
 
     <string-array name="quic_policy_entries" translatable="false">
+        <item>auto</item>
         <item>proxy</item>
         <item>block</item>
         <item>direct</item>
     </string-array>
 
     <string-array name="quic_policy_value" translatable="false">
+        <item>auto</item>
         <item>proxy</item>
         <item>block</item>
         <item>direct</item>

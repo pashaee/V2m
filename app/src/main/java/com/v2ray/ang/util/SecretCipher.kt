@@ -19,8 +19,14 @@ import javax.crypto.spec.GCMParameterSpec
  *
  * Values written by older builds are plain strings without [PREFIX]; [decryptOrSelf] returns them unchanged,
  * so the migration happens lazily (the next write of an entry stores it encrypted).
+ *
+ * ME-006: a Keystore failure is **never** converted into "successfully stored plaintext". [encrypt] throws
+ * [SecretCipherException] so the caller can reject the write and keep the previous healthy value; nothing
+ * secret is ever written unencrypted by this class.
  */
 object SecretCipher {
+
+    class SecretCipherException(message: String, cause: Throwable? = null) : IllegalStateException(message, cause)
 
     private const val PREFIX = "enc1:"
     private const val KEYSTORE = "AndroidKeyStore"
@@ -29,22 +35,17 @@ object SecretCipher {
     private const val IV_LENGTH = 12
     private const val TAG_LENGTH_BITS = 128
 
-    @Volatile
-    private var unavailable = false
-
     /** True when the value was written through [encrypt]. */
     fun isEncrypted(value: String): Boolean = value.startsWith(PREFIX)
 
     /**
      * Encrypts [plainText] for storage.
      *
-     * @return `enc1:base64(iv||ciphertext)`, or [plainText] itself when the Keystore is not available so that
-     * the app keeps working instead of losing data.
+     * @return `enc1:base64(iv||ciphertext)`.
+     * @throws SecretCipherException when the Keystore is unavailable or the operation fails. The caller must
+     * treat that as a failed write, not fall back to plaintext.
      */
     fun encrypt(plainText: String): String {
-        if (unavailable) {
-            return plainText
-        }
         return try {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.ENCRYPT_MODE, secretKey())
@@ -54,32 +55,45 @@ object SecretCipher {
             System.arraycopy(encrypted, 0, payload, cipher.iv.size, encrypted.size)
             PREFIX + Base64.encodeToString(payload, Base64.NO_WRAP)
         } catch (e: Exception) {
-            LogUtil.e(AppConfig.TAG, "SecretCipher: encryption failed, storing plaintext", e)
-            plainText
+            // Never log the value itself; the exception text does not contain it either.
+            LogUtil.e(AppConfig.TAG, "SecretCipher: encryption failed (${e.javaClass.simpleName}); write rejected", e)
+            throw SecretCipherException("keystore encryption failed", e)
         }
     }
 
     /**
      * Decrypts a value produced by [encrypt]; anything else is returned untouched (legacy plaintext).
+     *
+     * A value with the ciphertext prefix that cannot be decrypted returns `""` (dropped), never the raw
+     * ciphertext: corrupted ciphertext must not be mistaken for a plaintext credential.
      */
     fun decryptOrSelf(stored: String): String {
+        if (!isEncrypted(stored)) {
+            return stored
+        }
+        return decryptOrNull(stored) ?: run {
+            LogUtil.e(AppConfig.TAG, "SecretCipher: decryption failed, value dropped")
+            ""
+        }
+    }
+
+    /** Strict decryptor: `null` when [stored] is ciphertext that cannot be decrypted on this device. */
+    fun decryptOrNull(stored: String): String? {
         if (!isEncrypted(stored)) {
             return stored
         }
         return try {
             val payload = Base64.decode(stored.removePrefix(PREFIX), Base64.NO_WRAP)
             if (payload.size <= IV_LENGTH) {
-                LogUtil.w(AppConfig.TAG, "SecretCipher: truncated payload, value dropped")
-                return ""
+                return null
             }
             val iv = payload.copyOfRange(0, IV_LENGTH)
             val cipherText = payload.copyOfRange(IV_LENGTH, payload.size)
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(TAG_LENGTH_BITS, iv))
             String(cipher.doFinal(cipherText), Charsets.UTF_8)
-        } catch (e: Exception) {
-            LogUtil.e(AppConfig.TAG, "SecretCipher: decryption failed, value dropped", e)
-            ""
+        } catch (_: Exception) {
+            null
         }
     }
 

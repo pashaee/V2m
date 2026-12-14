@@ -5,9 +5,12 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.v2ray.ang.AppConfig
+import com.v2ray.ang.core.ConnectionTimer
+import com.v2ray.ang.core.ConnectionTimerStore
 import com.v2ray.ang.core.DaemonLivenessMonitor
 import com.v2ray.ang.core.DaemonLivenessPolicy
 import com.v2ray.ang.R
+import com.v2ray.ang.handler.MmkvManager
 import com.v2ray.ang.dto.ConnectionTestResult
 import com.v2ray.ang.dto.GroupMapItem
 import com.v2ray.ang.dto.LocateTarget
@@ -813,12 +816,13 @@ class MainViewModel(
 
         // --- سیستم هوشمند ثبت زمان استارت (استفاده از String برای سازگاری با Mmkv) ---
         if (running) {
-            val savedTimeStr = com.v2ray.ang.handler.MmkvManager.decodeSettingsString("v2m_start_time")
-            if (savedTimeStr.isNullOrEmpty() || savedTimeStr == "0") {
-                com.v2ray.ang.handler.MmkvManager.encodeSettings("v2m_start_time", System.currentTimeMillis().toString())
+            val saved = MmkvManager.decodeSettingsString(ConnectionTimer.KEY_START_TIME)
+            if (ConnectionTimer.isInactive(saved)) {
+                ConnectionTimerStore.save(getApplication())
             }
         } else {
-            com.v2ray.ang.handler.MmkvManager.encodeSettings("v2m_start_time", "0")
+            // LO-003: one canonical "inactive" spelling for the daemon, the UI and BootReceiver.
+            ConnectionTimerStore.clear()
         }
 
         _uiState.update { state ->

@@ -58,11 +58,8 @@ object SettingsChangeManager {
         AppConfig.PREF_MUX_CONCURRENCY,
         AppConfig.PREF_MUX_XUDP_CONCURRENCY,
         AppConfig.PREF_MUX_XUDP_QUIC,
-        AppConfig.PREF_FRAGMENT_ENABLED,
-        AppConfig.PREF_FRAGMENT_PACKETS,
-        AppConfig.PREF_FRAGMENT_LENGTH,
-        AppConfig.PREF_FRAGMENT_INTERVAL,
-        AppConfig.PREF_FRAGMENT_MAXSPLIT,
+        // LO-005: PREF_FRAGMENT_* and PREF_TCP_FAST_OPEN were listed here although the builder never
+        // emits a fragment/noise/TFO value (hard ban). Changing them must not interrupt a tunnel.
         AppConfig.PREF_SPEED_ENABLED,
         AppConfig.PREF_DELAY_TEST_URL,
         AppConfig.PREF_LOGLEVEL,
@@ -74,10 +71,8 @@ object SettingsChangeManager {
         AppConfig.PREF_OBSERVATORY_LEAST_LOAD_TIMEOUT,
         AppConfig.PREF_QUIC_POLICY,
         AppConfig.PREF_TELEGRAM_ROUTING,
-        AppConfig.PREF_FRAGMENT_UDP_NOISE,
         AppConfig.PREF_TCP_KEEPALIVE_IDLE,
         AppConfig.PREF_TCP_KEEPALIVE_INTERVAL,
-        AppConfig.PREF_TCP_FAST_OPEN,
         AppConfig.PREF_CONN_IDLE,
         AppConfig.PREF_GRPC_IDLE_TIMEOUT,
         AppConfig.PREF_GRPC_HEALTH_TIMEOUT,
@@ -96,6 +91,14 @@ object SettingsChangeManager {
         }
         makeSetupGroupTab()
     }
+
+    /**
+     * LO-005: pure, unit-testable predicate for "does this key require a tunnel restart?".
+     *
+     * The inactive fragment/noise/TFO keys are deliberately absent: they have no effect on the
+     * generated config, so a change must only refresh the UI (no reconnect).
+     */
+    internal fun requiresRestart(key: String): Boolean = key in runtimeKeys
 
     fun makeRestartService() {
         restartService.set(true)

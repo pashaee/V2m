@@ -60,8 +60,10 @@ import com.v2ray.ang.ui.compose.SettingsListItem
 import com.v2ray.ang.ui.compose.NavigationBarsBottomPadding
 import com.v2ray.ang.ui.compose.verticalScrollbar
 import com.v2ray.ang.util.LogUtil
+import com.v2ray.ang.util.StreamFiles
 import com.v2ray.ang.util.Utils
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -134,38 +136,39 @@ class UserAssetActivity : HelperBaseComponentActivity() {
             if (uri == null) {
                 return@launchFileChooser
             }
-
-            val assetId = Utils.getUuid()
-            runCatching {
-                val assetItem = AssetUrlItem(
-                    getCursorName(uri) ?: uri.toString(),
-                    "file"
-                )
-
-                val assetList = MmkvManager.decodeAssetUrls()
-                if (assetList.any { it.assetUrl.remarks == assetItem.remarks && it.guid != assetId }) {
-                    toast(R.string.msg_remark_is_duplicate)
-                } else {
-                    MmkvManager.encodeAsset(assetId, assetItem)
-                    copyFile(uri)
+            // ME-009: the name lookup and the copy are I/O; run them off main and publish atomically.
+            lifecycleScope.launch {
+                val assetId = Utils.getUuid()
+                try {
+                    val displayName = withContext(Dispatchers.IO) {
+                        getCursorName(uri) ?: uri.toString()
+                    }
+                    val assetItem = AssetUrlItem(displayName, "file")
+                    val assetList = MmkvManager.decodeAssetUrls()
+                    if (assetList.any { it.assetUrl.remarks == assetItem.remarks && it.guid != assetId }) {
+                        toast(R.string.msg_remark_is_duplicate)
+                    } else {
+                        MmkvManager.encodeAsset(assetId, assetItem)
+                        val copied = copyFile(uri, displayName)
+                        if (!copied) throw IllegalStateException("asset copy failed")
+                        toastSuccess(R.string.toast_success)
+                        refreshData()
+                    }
+                } catch (e: Exception) {
+                    LogUtil.e(AppConfig.TAG, "Failed to add asset", e)
+                    toastError(R.string.toast_asset_copy_failed)
+                    MmkvManager.removeAssetUrl(assetId)
                 }
-            }.onFailure {
-                toastError(R.string.toast_asset_copy_failed)
-                MmkvManager.removeAssetUrl(assetId)
             }
         }
     }
 
-    private fun copyFile(uri: Uri): String {
-        val targetFile = File(extDir, getCursorName(uri) ?: uri.toString())
-        contentResolver.openInputStream(uri).use { inputStream ->
-            targetFile.outputStream().use { fileOut ->
-                inputStream?.copyTo(fileOut)
-                toastSuccess(R.string.toast_success)
-                refreshData()
-            }
-        }
-        return targetFile.path
+    private suspend fun copyFile(uri: Uri, displayName: String): Boolean = withContext(Dispatchers.IO) {
+        val targetFile = File(extDir, displayName)
+        contentResolver.openInputStream(uri)?.use { inputStream ->
+            StreamFiles.copyToAtomically(inputStream, targetFile, isActive = { isActive })
+            true
+        } ?: false
     }
 
     private fun getCursorName(uri: Uri): String? = try {

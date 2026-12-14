@@ -51,9 +51,7 @@ import kotlin.concurrent.withLock
 
 object CoreServiceManager {
 
-    private const val KEY_START_TIME = "v2m_start_time"
-    private const val KEY_START_ELAPSED = "v2m_start_elapsed"
-    private const val KEY_START_BOOT_COUNT = "v2m_start_boot_count"
+    // LO-003: the timer key names live in ConnectionTimer; they are unchanged on disk.
 
     /** At most one retry per unproven knob (queryStrategy, then -udp443). */
     private const val MAX_CAPABILITY_FALLBACK_ATTEMPTS = 2
@@ -132,6 +130,19 @@ object CoreServiceManager {
 
     /** C3: the engine's only apply path — reuses the existing prepare->swap reload. */
     internal fun reloadForTuning(): Boolean = reloadCore()
+
+    /**
+     * Phase 3: the user still wants the tunnel (a quiet-window recovery may run only then).
+     *
+     * `IDLE`/`STOPPED` mean nobody asked for a connection, `STOPPING` means the user is tearing it down, and
+     * `STARTING`/`RELOADING` mean another transition already owns the lifecycle. `RUNNING` and `FAILED` both mean the
+     * user's request is still outstanding.
+     */
+    internal fun isTunnelStillWanted(): Boolean =
+        !isStopping.get() &&
+                lifecycle.state != CoreLifecycleState.IDLE &&
+                lifecycle.state != CoreLifecycleState.STOPPED &&
+                lifecycle.state != CoreLifecycleState.STOPPING
 
     /**
      * Gets the name of the currently running server.
@@ -238,11 +249,19 @@ object CoreServiceManager {
         stopBrowserDialerSafely()
         when (dialerMode) {
             BrowserDialerMode.OKHTTP -> {
-                browserDialer = DialerNativeService().also { it.start(service, dialerAddr) }
+                val dialer = DialerNativeService()
+                if (!dialer.start(service, dialerAddr)) {
+                    error("Browser dialer (OkHttp) could not start")
+                }
+                browserDialer = dialer
             }
 
             BrowserDialerMode.WEBVIEW -> {
-                browserDialer = DialerWebviewService().also { it.start(service, dialerAddr) }
+                val dialer = DialerWebviewService()
+                if (!dialer.start(service, dialerAddr)) {
+                    error("Browser dialer (WebView) could not start")
+                }
+                browserDialer = dialer
             }
 
             else -> Unit
@@ -486,16 +505,10 @@ object CoreServiceManager {
 
     private fun saveConnectionTimerState(context: Context) {
         try {
-            val nowWall = System.currentTimeMillis()
-            val nowElapsed = SystemClock.elapsedRealtime()
-            val bootCount = try {
-                Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
-            } catch (_: Exception) {
-                -1
-            }
-            MmkvManager.encodeSettings(KEY_START_TIME, nowWall.toString())
-            MmkvManager.encodeSettings(KEY_START_ELAPSED, nowElapsed.toString())
-            MmkvManager.encodeSettings(KEY_START_BOOT_COUNT, bootCount.toString())
+            ConnectionTimerStore.save(context)
+            // ME-007: the UI process reads this claim plus daemon-process liveness; it never touches
+            // this object (which would load the native core in the UI process).
+            DaemonStatus.markRunning(true)
         } catch (e: Exception) {
             LogUtil.w(AppConfig.TAG, "StartCore-Manager: Failed to save timer state", e)
         }
@@ -503,9 +516,8 @@ object CoreServiceManager {
 
     private fun clearConnectionTimerState() {
         try {
-            MmkvManager.encodeSettings(KEY_START_TIME, "")
-            MmkvManager.encodeSettings(KEY_START_ELAPSED, "")
-            MmkvManager.encodeSettings(KEY_START_BOOT_COUNT, "")
+            ConnectionTimerStore.clear()
+            DaemonStatus.markRunning(false)
         } catch (e: Exception) {
             LogUtil.w(AppConfig.TAG, "StartCore-Manager: Failed to clear timer state", e)
         }
@@ -525,6 +537,8 @@ object CoreServiceManager {
             onUnderlyingNetworksChanged = { networks -> serviceControl?.setUnderlyingNetworks(networks) },
             onHandover = { reloadCore() },
             onNetworkChanged = { AdaptiveTuningEngine.onNetworkChanged(service) },
+            isStillWanted = { isTunnelStillWanted() },
+            lifecycleGeneration = { currentLifecycleGeneration() },
         ).also { it.register() }
     }
 

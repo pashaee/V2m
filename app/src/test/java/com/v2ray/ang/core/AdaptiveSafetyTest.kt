@@ -91,7 +91,20 @@ class AdaptiveSafetyTest {
         assertEquals(TuningPolicy.State.DEGRADED, record.state)
         val values = TuningPolicy.effectiveValues(record, TuningPolicy.Mode.AUTO)
         assertEquals("1280", values[TuningPolicy.Param.MTU])
-        assertNull(TuningPolicy.nextProbe(record, TuningPolicy.Mode.AUTO, now + TuningPolicy.HOUR_MS, { true }))
+        // Phase 3: the halt is bounded. At the instant of the failure it still blocks, after the hold the engine may
+        // measure again — a persistent quality drop must not freeze this network forever.
+        assertTrue(TuningPolicy.isProbingHalted(record, record.lastChangeAt))
+        assertNull(TuningPolicy.nextProbe(record, TuningPolicy.Mode.AUTO, record.lastChangeAt, { true }))
+        val afterHold = TuningPolicy.nextProbe(
+            record,
+            TuningPolicy.Mode.AUTO,
+            record.lastChangeAt + TuningPolicy.DEGRADED_HOLD_MS,
+            { true },
+        )
+        assertNotNull("a fresh measurement must be possible after the bounded hold", afterHold)
+        // ... but every value that already failed stays demoted: the failed candidate is never offered again.
+        val failed = record.demoted.values.map { it.value }.toSet()
+        assertFalse("a demoted value was offered again: ${afterHold!!.second}", afterHold.second in failed)
     }
 
     @Test

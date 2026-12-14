@@ -65,18 +65,74 @@ internal object DnsBootstrapPolicy {
         ips.orEmpty().map { it.trim() }.filter { it.isNotEmpty() && !isBogon(it) }.distinct()
 
     /**
+     * How long the *whole* bootstrap may spend resolving resolver hostnames.
+     *
+     * Each lookup is already bounded by `HttpUtil` (1.5 s), but three blocked DoH hosts would still add 4.5 s
+     * to every tunnel start. The budget stops after the first couple of attempts and marks the rest unresolved,
+     * which only means "the local DNS hijack stays off for this start" — the port-53 → proxy rule keeps DNS
+     * working through the tunnel.
+     *
+     * The budget is a bound on **this plan's caller-visible waiting**, not on the whole tunnel start and not on
+     * the lifetime of the resolver task: cancelling a future ends the wait, but `InetAddress.getAllByName` may
+     * keep running in its background thread until the platform returns.
+     */
+    const val DEFAULT_LOOKUP_BUDGET_MS = 2_000L
+
+    /**
      * Builds the bootstrap plan for the configured resolvers.
      *
      * @param lookup injected resolver (the app-side system/DoH lookup); tests pass a fake
      */
-    fun plan(entries: List<String>, lookup: (String) -> List<String>?): Plan {
+    fun plan(entries: List<String>, lookup: (String) -> List<String>?): Plan =
+        plan(entries, System::currentTimeMillis, DEFAULT_LOOKUP_BUDGET_MS, lookup)
+
+    /**
+     * [plan] with an explicit clock and budget, so the bound on start-up cost is testable.
+     *
+     * Once [budgetMs] has elapsed every remaining resolver host is reported as unresolved **without** a lookup
+     * (a blocked resolver must not stack timeouts) and the caller disables the hijack for this build.
+     *
+     * This overload keeps the historical one-argument lookup signature; it cannot tighten the lookup itself, so
+     * production uses the [perLookupMs] overload below.
+     */
+    fun plan(
+        entries: List<String>,
+        now: () -> Long,
+        budgetMs: Long,
+        lookup: (String) -> List<String>?,
+    ): Plan = plan(entries, now, budgetMs, budgetMs) { host, _ -> lookup(host) }
+
+    /**
+     * Builds the plan while capping **each lookup** to the smaller of [perLookupMs] and the budget left at that
+     * moment.
+     *
+     * The previous implementation only refused to *start* a lookup after the budget had elapsed. That was not
+     * enough: with a 2 s budget, 1.5 s per lookup and two hosts, the first lookup could take 1.5 s and the second
+     * still got a fresh 1.5 s, so the caller waited 3 s. The timeout is now computed before every wait, and once
+     * no time remains, the remaining hosts are reported unresolved without calling the resolver at all.
+     */
+    fun plan(
+        entries: List<String>,
+        now: () -> Long,
+        budgetMs: Long,
+        perLookupMs: Long,
+        lookup: (String, Long) -> List<String>?,
+    ): Plan {
         val pins = linkedMapOf<String, List<String>>()
         val unresolved = mutableListOf<String>()
+        val startedAt = now()
+        val perLookupLimit = perLookupMs.coerceAtLeast(1L)
 
         entries.forEach { entry ->
             val host = hostOf(entry) ?: return@forEach
             if (pins.containsKey(host)) return@forEach
-            val valid = validPins(lookup(host))
+            val remaining = budgetMs - (now() - startedAt)
+            if (remaining <= 0L) {
+                unresolved.add(host)
+                return@forEach
+            }
+            val lookupTimeout = minOf(perLookupLimit, remaining)
+            val valid = validPins(lookup(host, lookupTimeout))
             if (valid.isEmpty()) {
                 unresolved.add(host)
             } else {

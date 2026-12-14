@@ -118,11 +118,11 @@ class DialerNativeService : IDialerService {
     private var client: OkHttpClient? = null
 
     @Suppress("UNUSED_PARAMETER")
-    override fun start(context: Context, dialerAddr: String) {
+    override fun start(context: Context, dialerAddr: String): Boolean {
         stop()
         serviceJob = SupervisorJob()
         scope = CoroutineScope(serviceJob + Dispatchers.IO)
-        if (dialerAddr.isEmpty()) return
+        if (dialerAddr.isEmpty()) return false
 
         val nativeClient = OkHttpClient.Builder()
             .retryOnConnectionFailure(true)
@@ -151,6 +151,7 @@ class DialerNativeService : IDialerService {
                 delay(CONTROL_LOOP_DELAY_MS)
             }
         }
+        return true
     }
 
     override fun stop() {

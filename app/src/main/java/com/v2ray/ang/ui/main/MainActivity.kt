@@ -48,6 +48,7 @@ import com.v2ray.ang.ui.settings.SettingsActivity
 import com.v2ray.ang.ui.subscription.SubSettingActivity
 import com.v2ray.ang.ui.userasset.UserAssetActivity
 import com.v2ray.ang.util.LogUtil
+import com.v2ray.ang.util.StreamFiles
 import com.v2ray.ang.util.Utils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -94,6 +95,12 @@ class MainActivity : HelperBaseComponentActivity() {
     override fun onResume() {
         super.onResume()
         mainViewModel.onScreenResumed()
+        // A setting changed from a screen that is not the settings launcher (routing rules, per-app proxy)
+        // must still reach the running tunnel. The broadcast is dropped when no daemon is registered, so a
+        // stopped tunnel is never started by this path.
+        if (SettingsChangeManager.consumeRestartService()) {
+            LauncherManager.restartService(this)
+        }
     }
 
     override fun onPause() {
@@ -179,7 +186,8 @@ class MainActivity : HelperBaseComponentActivity() {
     }
 
     private fun requestServiceStart() {
-        if (!SettingsManager.isVpnMode()) {
+        // Root mode does not use VpnService and must not be blocked by a missing VPN consent.
+        if (!SettingsManager.isVpnMode() || SettingsManager.isRootMode()) {
             startV2Ray()
             return
         }
@@ -247,12 +255,25 @@ class MainActivity : HelperBaseComponentActivity() {
     private fun importConfigLocal() {
         launchFileChooser { uri ->
             if (uri == null) return@launchFileChooser
-            try {
-                contentResolver.openInputStream(uri)?.bufferedReader()?.use { reader ->
-                    mainViewModel.onAction(MainAction.ImportBatchConfig(reader.readText()))
+            // ME-009: reading a local file is I/O; keep it off the main thread and bound the size.
+            lifecycleScope.launch {
+                val text = try {
+                    withContext(Dispatchers.IO) {
+                        contentResolver.openInputStream(uri)?.use { input ->
+                            StreamFiles.readTextLimited(input)
+                        } ?: ""
+                    }
+                } catch (e: StreamFiles.TooLargeException) {
+                    LogUtil.e(AppConfig.TAG, "Selected config file is too large", e)
+                    toastError(R.string.toast_import_too_large)
+                    return@launch
+                } catch (e: Exception) {
+                    LogUtil.e(AppConfig.TAG, "Failed to read content from URI", e)
+                    toastError(R.string.toast_failure)
+                    return@launch
                 }
-            } catch (e: Exception) {
-                LogUtil.e(AppConfig.TAG, "Failed to read content from URI", e)
+                if (text.isBlank()) return@launch
+                mainViewModel.onAction(MainAction.ImportBatchConfig(text))
             }
         }
     }

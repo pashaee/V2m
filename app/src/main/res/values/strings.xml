@@ -551,6 +551,12 @@
     <string name="value_unknown">unknown</string>
 
     <string name="title_pref_quic_policy">QUIC (UDP/443)</string>
+    <string-array name="quic_policy_entries_desc">
+        <item>auto — automatic: block UDP/443 on a Cloudflare/CDN profile, leave QUIC alone otherwise</item>
+        <item>proxy — keep QUIC on the destination rules (overrides the automatic block)</item>
+        <item>block — always block UDP/443 and force TCP/TLS</item>
+        <item>direct — send UDP/443 outside the tunnel (overrides the automatic block)</item>
+    </string-array>
     <string name="title_pref_telegram_routing">Route Telegram through proxy</string>
     <string name="summary_pref_telegram_routing">MTProto has no hostname, so its IP ranges must be routed explicitly. Keeps Telegram out of "Connecting".</string>
     <string name="title_pref_tcp_keepalive_idle">TCP keep-alive idle (s)</string>
@@ -575,6 +581,8 @@
     <string name="backup_restore_legacy_readable">%1$d profiles readable after the legacy restore</string>
     <string name="subscription_last_error">Last update failed: %1$s</string>
     <string name="settings_invalid_mtu">MTU must be between %1$d and %2$d</string>
+    <string name="settings_fragment_unsupported">Disabled in this build: fragment and UDP-noise masks are never sent because they break TLS/QUIC on Iranian networks. Stored values are kept but have no effect.</string>
+    <string name="toast_import_too_large">The selected file is too large to import.</string>
     <string name="settings_invalid_socks_port">Use another port: the HTTP proxy port (SOCKS + 1) would collide</string>
     <string name="settings_invalid_remote_dns">This resolver cannot be resolved right now. Use an IP literal (e.g. https://1.1.1.1/dns-query) or fix the hostname.</string>
 </resources>

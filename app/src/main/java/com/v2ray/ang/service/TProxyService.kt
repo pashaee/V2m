@@ -6,6 +6,7 @@ import com.v2ray.ang.AppConfig
 import com.v2ray.ang.contracts.Tun2SocksControl
 import com.v2ray.ang.handler.MmkvManager
 import com.v2ray.ang.handler.SettingsManager
+import com.v2ray.ang.root.HevConfig
 import com.v2ray.ang.util.LogUtil
 import com.v2ray.ang.util.SecureFilePolicy
 import java.io.File
@@ -49,12 +50,22 @@ class TProxyService(
     override fun startTun2Socks() {
 //        LogUtil.i(AppConfig.TAG, "Starting HevSocks5Tunnel via JNI")
 
-        val configContent = buildConfig()
-        val configFile = File(context.filesDir, "hev-socks5-tunnel.yaml").apply {
+        val configContent = try {
+            buildConfig()
+        } catch (e: Exception) {
+            // ME-011: an invalid credential (newline/control character) is refused, not written.
+            LogUtil.e(AppConfig.TAG, "HevSocks5Tunnel config rejected (${e.javaClass.simpleName}); tunnel not started")
+            return
+        }
+        val configFile = File(context.filesDir, HEV_CONFIG_NAME).apply {
             writeText(configContent)
         }
-//        LogUtil.i(AppConfig.TAG, "Config file created: ${configFile.absolutePath}")
-        LogUtil.d(AppConfig.TAG, "HevSocks5Tunnel Config content:\n$configContent")
+        // Never print the generated YAML: it contains the SOCKS username/password.
+        LogUtil.d(
+            AppConfig.TAG,
+            "HevSocks5Tunnel config prepared (mtu=${SettingsManager.getVpnMtu()}, " +
+                    "socksPort=${SettingsManager.getSocksPort()}, authConfigured=${SettingsManager.getSocksUsername() != null})"
+        )
 
         try {
 //            LogUtil.i(AppConfig.TAG, "TProxyStartService...")
@@ -70,8 +81,6 @@ class TProxyService(
         val socksUsername = SettingsManager.getSocksUsername()
         val socksPassword = SettingsManager.getSocksPassword()
         val vpnConfig = SettingsManager.getCurrentVpnInterfaceAddressConfig()
-        val escapedSocksUsername = socksUsername?.replace("'", "''")
-        val escapedSocksPassword = socksPassword?.replace("'", "''")
         return buildString {
             appendLine("tunnel:")
             appendLine("  mtu: ${SettingsManager.getVpnMtu()}")
@@ -85,9 +94,9 @@ class TProxyService(
             appendLine("  port: ${socksPort}")
             appendLine("  address: ${AppConfig.LOOPBACK}")
             appendLine("  udp: 'udp'")
-            if (escapedSocksUsername != null && escapedSocksPassword != null) {
-                appendLine("  username: '${escapedSocksUsername}'")
-                appendLine("  password: '${escapedSocksPassword}'")
+            if (socksUsername != null && socksPassword != null) {
+                // Shared encoder with RootProxyManager: validates first, then single-quote escapes.
+                HevConfig.appendCredentialLines(this, socksUsername, socksPassword)
             }
 
             // Read-write timeout settings

@@ -46,8 +46,12 @@ import com.v2ray.ang.ui.compose.InputField
 import com.v2ray.ang.ui.compose.SelectListDialog
 import com.v2ray.ang.ui.compose.SettingsMenuItem
 import com.v2ray.ang.util.LogUtil
+import com.v2ray.ang.util.StreamFiles
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -58,7 +62,7 @@ enum class BackupLocation(@StringRes val labelRes: Int) {
 }
 
 /** What the passphrase dialog is currently collecting a passphrase for. */
-private enum class BackupAction { Backup, Restore }
+private enum class BackupAction { Backup, Share, Restore }
 
 class BackupActivity : HelperBaseComponentActivity() {
 
@@ -66,6 +70,10 @@ class BackupActivity : HelperBaseComponentActivity() {
 
     /** Set when the zip turned out to be a device-bound legacy dump. */
     private val legacyConfirmVisible = mutableStateOf(false)
+
+    /** ME-004: the encrypted backup needs (or got a wrong) passphrase; retry against the same file. */
+    private val retryPassphraseVisible = mutableStateOf(false)
+    private val retryPassphraseWrong = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -86,14 +94,20 @@ class BackupActivity : HelperBaseComponentActivity() {
                         }
 
                         is BackupViewModel.BackupViewModelEvent.RestoreSuccess -> {
+                            retryPassphraseVisible.value = false
+                            retryPassphraseWrong.value = false
                             SettingsManager.initApp(this@BackupActivity)
                         }
 
-                        BackupViewModel.BackupViewModelEvent.NeedsPassphrase ->
-                            toastError(R.string.backup_passphrase_required)
+                        BackupViewModel.BackupViewModelEvent.NeedsPassphrase -> {
+                            retryPassphraseWrong.value = false
+                            retryPassphraseVisible.value = true
+                        }
 
-                        BackupViewModel.BackupViewModelEvent.WrongPassphrase ->
-                            toastError(R.string.backup_passphrase_wrong)
+                        BackupViewModel.BackupViewModelEvent.WrongPassphrase -> {
+                            retryPassphraseWrong.value = true
+                            retryPassphraseVisible.value = true
+                        }
 
                         BackupViewModel.BackupViewModelEvent.LegacyConfirm ->
                             legacyConfirmVisible.value = true
@@ -119,12 +133,28 @@ class BackupActivity : HelperBaseComponentActivity() {
                     )
                 }
             },
-            onShareClick = { viewModel.shareBackup(cacheDir, getString(R.string.app_name)) },
+            onShareSelected = { passphrase ->
+                viewModel.shareBackup(cacheDir, getString(R.string.app_name), passphrase)
+            },
             onRestoreOptionSelected = { location, passphrase ->
+                retryPassphraseVisible.value = false
+                retryPassphraseWrong.value = false
                 when (location) {
                     BackupLocation.Local -> restoreViaLocal(passphrase)
                     BackupLocation.WebDav -> viewModel.restoreViaWebDav(cacheDir, passphrase)
                 }
+            },
+            retryPassphraseVisible = retryPassphraseVisible.value,
+            retryPassphraseWrong = retryPassphraseWrong.value,
+            onRetryPassphrase = { passphrase ->
+                retryPassphraseVisible.value = false
+                retryPassphraseWrong.value = false
+                viewModel.retryRestoreWithPassphrase(cacheDir, passphrase)
+            },
+            onRetryDismiss = {
+                retryPassphraseVisible.value = false
+                retryPassphraseWrong.value = false
+                viewModel.cancelPendingRestore()
             },
             onLegacyConfirm = {
                 legacyConfirmVisible.value = false
@@ -156,17 +186,20 @@ class BackupActivity : HelperBaseComponentActivity() {
     }
 
     private fun handleExportLocal(cachePath: String, targetUri: Uri) {
-        try {
-            contentResolver.openOutputStream(targetUri)?.use { output ->
-                File(cachePath).inputStream().use { input ->
-                    input.copyTo(output)
+        // ME-009: the ZIP copy is I/O; success is only reported after the stream completed.
+        lifecycleScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    contentResolver.openOutputStream(targetUri)?.use { output ->
+                        File(cachePath).inputStream().use { input -> input.copyTo(output) }
+                    } ?: throw IllegalStateException("cannot open the destination")
                 }
+                File(cachePath).delete()
+                toastSuccess(R.string.toast_success)
+            } catch (e: Exception) {
+                LogUtil.e(AppConfig.TAG, "Failed to copy backup to Uri", e)
+                toastError(R.string.toast_failure)
             }
-            File(cachePath).delete()
-            toastSuccess(R.string.toast_success)
-        } catch (e: Exception) {
-            LogUtil.e(AppConfig.TAG, "Failed to copy backup to Uri", e)
-            toastError(R.string.toast_failure)
         }
     }
 
@@ -189,18 +222,22 @@ class BackupActivity : HelperBaseComponentActivity() {
             if (uri == null) {
                 return@launchFileChooser
             }
-            try {
-                val targetFile =
-                    File(cacheDir.absolutePath, "${System.currentTimeMillis()}.zip")
-                contentResolver.openInputStream(uri).use { input ->
-                    targetFile.outputStream().use { fileOut ->
-                        input?.copyTo(fileOut)
+            // ME-009: copy the selected ZIP on IO into a temp file and publish it atomically; the
+            // restore starts only after the whole file was written.
+            lifecycleScope.launch {
+                try {
+                    val targetFile =
+                        File(cacheDir.absolutePath, "${System.currentTimeMillis()}.zip")
+                    withContext(Dispatchers.IO) {
+                        contentResolver.openInputStream(uri)?.use { input ->
+                            StreamFiles.copyToAtomically(input, targetFile, isActive = { isActive })
+                        } ?: throw IllegalStateException("cannot open the selected backup")
                     }
+                    viewModel.restoreConfiguration(cacheDir, targetFile, passphrase)
+                } catch (e: Exception) {
+                    LogUtil.e(AppConfig.TAG, "Error during file restore", e)
+                    toastError(R.string.toast_failure)
                 }
-                viewModel.restoreConfiguration(cacheDir, targetFile, passphrase)
-            } catch (e: Exception) {
-                LogUtil.e(AppConfig.TAG, "Error during file restore", e)
-                toastError(R.string.toast_failure)
             }
         }
     }
@@ -212,8 +249,12 @@ fun BackupScreen(
     webDavConfigState: StateFlow<WebDavConfig?>,
     legacyConfirmVisible: Boolean,
     onBackupOptionSelected: (BackupLocation, String?) -> Unit,
-    onShareClick: () -> Unit,
+    onShareSelected: (String) -> Unit,
     onRestoreOptionSelected: (BackupLocation, String?) -> Unit,
+    retryPassphraseVisible: Boolean,
+    retryPassphraseWrong: Boolean,
+    onRetryPassphrase: (String) -> Unit,
+    onRetryDismiss: () -> Unit,
     onLegacyConfirm: () -> Unit,
     onLegacyDismiss: () -> Unit,
     onCleanupProfiles: () -> Unit,
@@ -254,7 +295,7 @@ fun BackupScreen(
             SettingsMenuItem(
                 icon = painterResource(R.drawable.ic_share_24dp),
                 title = stringResource(R.string.title_configuration_share),
-                onClick = onShareClick
+                onClick = { pendingAction = BackupAction.Share to BackupLocation.Local }
             )
             SettingsMenuItem(
                 icon = painterResource(R.drawable.ic_restore_24dp),
@@ -309,10 +350,21 @@ fun BackupScreen(
                 pendingAction = null
                 when (action) {
                     BackupAction.Backup -> onBackupOptionSelected(location, passphrase)
+                    BackupAction.Share -> onShareSelected(passphrase)
                     BackupAction.Restore -> onRestoreOptionSelected(location, passphrase)
                 }
             },
             onDismiss = { pendingAction = null }
+        )
+    }
+    if (retryPassphraseVisible) {
+        BackupPassphraseDialog(
+            action = BackupAction.Restore,
+            initialError = if (retryPassphraseWrong) {
+                stringResource(R.string.backup_passphrase_wrong)
+            } else null,
+            onConfirm = onRetryPassphrase,
+            onDismiss = onRetryDismiss
         )
     }
     if (legacyConfirmVisible) {
@@ -344,13 +396,16 @@ fun BackupScreen(
 @Composable
 private fun BackupPassphraseDialog(
     action: BackupAction,
+    initialError: String? = null,
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     var passphrase by remember { mutableStateOf("") }
+    var errorText by remember { mutableStateOf(initialError) }
+    val requiredMessage = stringResource(R.string.backup_passphrase_required)
     val title = when (action) {
-        BackupAction.Backup -> stringResource(R.string.backup_passphrase_title)
-        BackupAction.Restore -> stringResource(R.string.backup_passphrase_required)
+        BackupAction.Backup, BackupAction.Share -> stringResource(R.string.backup_passphrase_title)
+        BackupAction.Restore -> requiredMessage
     }
 
     InputDialog(
@@ -362,10 +417,21 @@ private fun BackupPassphraseDialog(
                 visualTransformation = PasswordVisualTransformation()
             )
         ),
-        onFieldChange = { _, value -> passphrase = value },
+        onFieldChange = { _, value ->
+            passphrase = value
+            errorText = null
+        },
         confirmText = stringResource(R.string.action_ok),
         dismissText = stringResource(R.string.action_cancel),
-        onConfirm = { onConfirm(passphrase.trim()) },
+        errorText = errorText,
+        onConfirm = {
+            val clean = passphrase.trim()
+            if (action != BackupAction.Restore && clean.isEmpty()) {
+                errorText = requiredMessage
+            } else {
+                onConfirm(clean)
+            }
+        },
         onDismiss = onDismiss
     )
 }

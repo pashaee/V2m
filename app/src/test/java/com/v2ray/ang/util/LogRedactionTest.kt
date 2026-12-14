@@ -64,6 +64,22 @@ class LogRedactionTest {
     }
 
     @Test
+    fun markersInPathQueryAndUserInfoNeverSurvive() {
+        val marker = "MARKER-9f3c1d"
+        val cases = listOf(
+            "https://user:$marker@sub.example.com/path",
+            "https://sub.example.com/$marker/update",
+            "https://sub.example.com/sub?token=$marker",
+            "vless://$marker@host.example.com:443?path=/$marker#name-$marker",
+        )
+
+        cases.forEach { raw ->
+            val redacted = LogUtil.redactUri(raw)
+            assertFalse("$raw -> $redacted", redacted.contains(marker))
+        }
+    }
+
+    @Test
     fun emptyAndOpaqueInputNeverLeak() {
         assertEquals("<empty>", LogUtil.redactUri(null))
         assertEquals("<empty>", LogUtil.redactUri("   "))

@@ -81,6 +81,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.v2ray.ang.R
+import com.v2ray.ang.core.ConnectionTimer
+import com.v2ray.ang.core.ConnectionTimerStore
 import com.v2ray.ang.dto.entities.ProfileItem
 import com.v2ray.ang.handler.MmkvManager
 import com.v2ray.ang.handler.SettingsManager
@@ -99,9 +101,6 @@ import java.net.URL
 import java.util.Locale
 import kotlin.math.abs
 
-private const val KEY_START_TIME = "v2m_start_time"
-private const val KEY_START_ELAPSED = "v2m_start_elapsed"
-private const val KEY_START_BOOT_COUNT = "v2m_start_boot_count"
 private const val GEOIP_USER_AGENT =
     "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
@@ -116,18 +115,11 @@ private fun getCurrentBootCount(context: Context): Int {
 }
 
 private fun saveFreshTimerState(context: Context) {
-    val nowWall = System.currentTimeMillis()
-    val nowElapsed = SystemClock.elapsedRealtime()
-    val bootCount = getCurrentBootCount(context)
-    MmkvManager.encodeSettings(KEY_START_TIME, nowWall.toString())
-    MmkvManager.encodeSettings(KEY_START_ELAPSED, nowElapsed.toString())
-    MmkvManager.encodeSettings(KEY_START_BOOT_COUNT, bootCount.toString())
+    ConnectionTimerStore.save(context)
 }
 
 private fun clearSavedTimerState() {
-    MmkvManager.encodeSettings(KEY_START_TIME, "")
-    MmkvManager.encodeSettings(KEY_START_ELAPSED, "")
-    MmkvManager.encodeSettings(KEY_START_BOOT_COUNT, "")
+    ConnectionTimerStore.clear()
 }
 
 /**
@@ -139,9 +131,15 @@ private fun resolveOrInitSessionStartElapsed(context: Context): Long {
     val estimatedBootWall = nowWall - nowElapsed
     val currentBootCount = getCurrentBootCount(context)
 
-    val savedWall = MmkvManager.decodeSettingsString(KEY_START_TIME)?.toLongOrNull() ?: 0L
-    val savedElapsed = MmkvManager.decodeSettingsString(KEY_START_ELAPSED)?.toLongOrNull() ?: 0L
-    val savedBootCount = MmkvManager.decodeSettingsString(KEY_START_BOOT_COUNT)?.toIntOrNull() ?: -1
+    val savedWall = ConnectionTimer.parseStartTime(
+        MmkvManager.decodeSettingsString(ConnectionTimer.KEY_START_TIME)
+    ) ?: 0L
+    val savedElapsed = ConnectionTimer.parseElapsed(
+        MmkvManager.decodeSettingsString(ConnectionTimer.KEY_START_ELAPSED)
+    ) ?: 0L
+    val savedBootCount = ConnectionTimer.parseBootCount(
+        MmkvManager.decodeSettingsString(ConnectionTimer.KEY_START_BOOT_COUNT)
+    )
 
     val isSavedWallFromCurrentBoot =
         savedWall > 0L &&
@@ -159,15 +157,15 @@ private fun resolveOrInitSessionStartElapsed(context: Context): Long {
             if (isSavedElapsedFromCurrentBoot && abs(savedElapsed - computedElapsedFromWall) <= 5_000L) {
                 savedElapsed
             } else {
-                MmkvManager.encodeSettings(KEY_START_ELAPSED, computedElapsedFromWall.toString())
-                MmkvManager.encodeSettings(KEY_START_BOOT_COUNT, currentBootCount.toString())
+                MmkvManager.encodeSettings(ConnectionTimer.KEY_START_ELAPSED, computedElapsedFromWall.toString())
+                MmkvManager.encodeSettings(ConnectionTimer.KEY_START_BOOT_COUNT, currentBootCount.toString())
                 computedElapsedFromWall
             }
         }
 
         isSavedElapsedFromCurrentBoot -> {
             val repairedWall = (nowWall - (nowElapsed - savedElapsed)).coerceAtLeast(0L)
-            MmkvManager.encodeSettings(KEY_START_TIME, repairedWall.toString())
+            MmkvManager.encodeSettings(ConnectionTimer.KEY_START_TIME, repairedWall.toString())
             savedElapsed
         }
 

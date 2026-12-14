@@ -52,11 +52,36 @@ internal object NetworkEnvironment {
             ?.takeIf { it in 576..9000 }
     }
 
+    /**
+     * Whether the active upstream link currently has an IPv6 default route.
+     *
+     * Three states are deliberately distinguished (phase-3, IPv4-only networks):
+     * - `true`  — the platform reports an IPv6 default route,
+     * - `false` — the link is up but has no IPv6 default route (an IPv4-only mobile link, or IPv6 disabled by the
+     *             carrier), which is the state an AAAA answer cannot use,
+     * - `null`  — the platform/API could not answer; callers must keep their previous behaviour instead of guessing.
+     *
+     * `LinkProperties` needs no new permission. This is a *hint for one build*, never a persisted verdict: a single
+     * IPv4-only sample must not disable IPv6 on every network.
+     */
+    fun hasIpv6DefaultRoute(context: Context): Boolean? {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
+        val active = cm.activeNetwork ?: return null
+        val props = runCatching { cm.getLinkProperties(active) }.getOrNull() ?: return null
+        return runCatching {
+            props.routes.any { route ->
+                route.isDefaultRoute &&
+                        (route.destination.address is java.net.Inet6Address || route.gateway is java.net.Inet6Address)
+            }
+        }.getOrNull()
+    }
+
     /** Battery/doze/screen/handover/stop, as [ProbeScheduler] expects. */
     fun environment(
         context: Context,
         handoverInProgress: Boolean,
         stopping: Boolean,
+        mtuWritable: Boolean = true,
     ): ProbeScheduler.Environment {
         val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val battery = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
@@ -70,6 +95,7 @@ internal object NetworkEnvironment {
             screenOn = power?.isInteractive != false,
             handoverInProgress = handoverInProgress,
             stopping = stopping,
+            mtuWritable = mtuWritable,
         )
     }
 }

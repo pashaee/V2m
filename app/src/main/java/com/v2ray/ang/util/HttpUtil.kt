@@ -25,7 +25,7 @@ import java.util.concurrent.TimeoutException
 object HttpUtil {
 
     /** Upper bound for one hostname resolution; the system resolver has no timeout of its own. */
-    private const val DNS_TIMEOUT_MS = 1_500L
+    internal const val DNS_TIMEOUT_MS = 1_500L
 
     /** How long a successful resolution stays valid for configuration generation. */
     private const val DNS_CACHE_TTL_MS = 5 * 60 * 1_000L
@@ -41,6 +41,38 @@ object HttpUtil {
     private data class CachedResolution(val ips: List<String>, val timestamp: Long)
 
     private val dnsCache = ConcurrentHashMap<String, CachedResolution>()
+
+    /** Outcome of a bounded [java.util.concurrent.Future] wait. */
+    internal sealed class Await<out T> {
+        /** The task finished in time; [value] may be `null` for a `null` task result. */
+        internal class Value<T>(val value: T) : Await<T>()
+
+        /** The task did not finish within the budget and was cancelled. */
+        internal data object Timeout : Await<Nothing>()
+
+        /** The task failed (or the wait was interrupted). */
+        internal class Failure(val error: Throwable) : Await<Nothing>()
+    }
+
+    /**
+     * Waits for [task] for at most [timeoutMs] and always cancels it on timeout.
+     *
+     * Extracted from [resolveHostToIP] so the timeout path can be exercised with a fake slow task and a tiny
+     * budget instead of a real blocked resolver (which is exactly the Iranian DoH/DoT situation this bounds).
+     */
+    internal fun <T> awaitFuture(timeoutMs: Long, task: java.util.concurrent.Future<T>): Await<T> =
+        try {
+            Await.Value(task.get(timeoutMs, TimeUnit.MILLISECONDS))
+        } catch (e: TimeoutException) {
+            task.cancel(true)
+            Await.Timeout
+        } catch (e: InterruptedException) {
+            task.cancel(true)
+            Thread.currentThread().interrupt()
+            Await.Failure(e)
+        } catch (e: Exception) {
+            Await.Failure(e)
+        }
 
     /**
      * Converts the domain part of a URL string to its IDN (Punycode, ASCII Compatible Encoding) format.
@@ -88,9 +120,16 @@ object HttpUtil {
      *
      * @param host The hostname or IP address to resolve
      * @param ipv6Preferred Whether to prefer IPv6 addresses, defaults to false
+     * @param timeoutMs Upper bound for this one lookup. The bootstrap passes the *remaining* total budget here,
+     *                  so a second lookup can never get another full 1.5 s after the first one used most of the
+     *                  budget.
      * @return The resolved IP address or the original input (if it's already an IP or resolution fails)
      */
-    fun resolveHostToIP(host: String, ipv6Preferred: Boolean = false): List<String>? {
+    fun resolveHostToIP(
+        host: String,
+        ipv6Preferred: Boolean = false,
+        timeoutMs: Long = DNS_TIMEOUT_MS,
+    ): List<String>? {
         // If it's already an IP address, return it as a list
         if (Utils.isPureIpAddress(host)) {
             return null
@@ -119,15 +158,19 @@ object HttpUtil {
             sortedAddresses.mapNotNull { it.hostAddress }
         }
 
-        val ipList = try {
-            task.get(DNS_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-        } catch (e: TimeoutException) {
-            task.cancel(true)
-            LogUtil.w(AppConfig.TAG, "DNS resolution timed out for $host after ${DNS_TIMEOUT_MS}ms")
-            return cached?.ips
-        } catch (e: Exception) {
-            LogUtil.e(AppConfig.TAG, "Failed to resolve host to IP", e)
-            return cached?.ips
+        val ipList = when (val outcome = awaitFuture(timeoutMs, task)) {
+            is Await.Value -> outcome.value
+            Await.Timeout -> {
+                // The lookup is cancelled by awaitFuture; the stale-but-real answer (if any) is better than none.
+                // Note: cancel ends the caller's wait, not necessarily the resolver's background work.
+                LogUtil.w(AppConfig.TAG, "DNS resolution timed out for $host after ${timeoutMs}ms")
+                return cached?.ips
+            }
+
+            is Await.Failure -> {
+                LogUtil.e(AppConfig.TAG, "Failed to resolve host to IP", outcome.error)
+                return cached?.ips
+            }
         }
 
         if (ipList.isNullOrEmpty()) {
@@ -170,7 +213,7 @@ object HttpUtil {
                 return response.body?.string()
             }
         } catch (e: Exception) {
-            LogUtil.e(AppConfig.TAG, "Failed to get URL content", e)
+            LogUtil.e(AppConfig.TAG, "Failed to get URL content (${e.javaClass.simpleName})")
         }
         return null
     }
@@ -209,7 +252,8 @@ object HttpUtil {
 
             val headersMap = JsonUtil.parseHeadersToMap(request.requestHeaders)
             for ((key, value) in headersMap) {
-                LogUtil.d(AppConfig.TAG, "Adding custom header: $key = $value")
+                // Header values may be Authorization/Cookie tokens. Log only the name and length.
+                LogUtil.d(AppConfig.TAG, "Adding custom header: $key (${value.length} chars)")
                 try {
                     requestBuilder.header(key, value)
                 } catch (_: IllegalArgumentException) {
@@ -370,7 +414,8 @@ object HttpUtil {
                 true
             }
         } catch (e: Exception) {
-            LogUtil.e(AppConfig.TAG, "Failed to download file: $url", e)
+            // Exception messages commonly embed the full URL (including query/userinfo tokens).
+            LogUtil.e(AppConfig.TAG, "Failed to download file (${e.javaClass.simpleName})")
             false
         }
     }

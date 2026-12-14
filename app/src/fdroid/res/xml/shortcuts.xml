@@ -1,7 +1,10 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- ME-010: package/class values match the real applicationId (com.v2m.app). These shortcuts
+         stay disabled: the target activities are deliberately not exported, and start/stop must not
+         be exposed to other apps without a verified, guarded entry point. -->
     <shortcut
-        android:enabled="true"
+        android:enabled="false"
         android:icon="@drawable/ic_qu_switch_24dp"
         android:shortcutDisabledMessage="@string/app_widget_name"
         android:shortcutId="shortcuts_switch"
@@ -12,11 +15,11 @@
         <intent
             android:action="android.intent.action.VIEW"
             android:targetClass="com.v2ray.ang.ui.shortcut.ScSwitchActivity"
-            android:targetPackage="com.patterniha.pattng.fdroid" />
+            android:targetPackage="com.v2m.app" />
         <categories android:name="android.shortcut.conversation" />
     </shortcut>
     <shortcut
-        android:enabled="true"
+        android:enabled="false"
         android:icon="@drawable/ic_qu_scan_24dp"
         android:shortcutDisabledMessage="@string/menu_item_import_config_qrcode"
         android:shortcutId="shortcuts_scan"
@@ -27,11 +30,11 @@
         <intent
             android:action="android.intent.action.VIEW"
             android:targetClass="com.v2ray.ang.ui.shortcut.ScScannerActivity"
-            android:targetPackage="com.patterniha.pattng.fdroid" />
+            android:targetPackage="com.v2m.app" />
         <categories android:name="android.shortcut.conversation" />
     </shortcut>
     <shortcut
-        android:enabled="true"
+        android:enabled="false"
         android:icon="@drawable/ic_qu_start_24dp"
         android:shortcutDisabledMessage="@string/acc_start"
         android:shortcutId="shortcuts_start"
@@ -42,11 +45,11 @@
         <intent
             android:action="android.intent.action.VIEW"
             android:targetClass="com.v2ray.ang.ui.shortcut.ScStartActivity"
-            android:targetPackage="com.patterniha.pattng.fdroid" />
+            android:targetPackage="com.v2m.app" />
         <categories android:name="android.shortcut.conversation" />
     </shortcut>
     <shortcut
-        android:enabled="true"
+        android:enabled="false"
         android:icon="@drawable/ic_qu_stop_24dp"
         android:shortcutDisabledMessage="@string/acc_stop"
         android:shortcutId="shortcuts_stop"
@@ -57,7 +60,7 @@
         <intent
             android:action="android.intent.action.VIEW"
             android:targetClass="com.v2ray.ang.ui.shortcut.ScStopActivity"
-            android:targetPackage="com.patterniha.pattng.fdroid" />
+            android:targetPackage="com.v2m.app" />
         <categories android:name="android.shortcut.conversation" />
     </shortcut>
 </shortcuts>

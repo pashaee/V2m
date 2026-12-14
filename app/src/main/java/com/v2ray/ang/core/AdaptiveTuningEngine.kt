@@ -122,6 +122,7 @@ internal object AdaptiveTuningEngine {
             context = ctx,
             handoverInProgress = now - handoverAt < HANDOVER_SETTLE_MS,
             stopping = stopping,
+            mtuWritable = mtuWritableNow(),
         )
         val step = AdaptiveTuningCoordinator.step(
             now = now,
@@ -133,6 +134,7 @@ internal object AdaptiveTuningEngine {
             gate = gate,
             capabilityOk = NetworkTuningStore::capabilityVerdict,
             stopping = stopping,
+            currentValue = { param -> currentEffectiveValue(ctx, mode, param) },
         )
         when (step) {
             AdaptiveTuningCoordinator.Step.Idle -> Unit
@@ -177,7 +179,13 @@ internal object AdaptiveTuningEngine {
         }
         applyFailures = 0
         gate = TuningApplyGate.onApplied(gate, adjusted, appliedAt)
-        pending = AdaptiveTuningCoordinator.Pending(adjusted.param, adjusted.value, appliedAt, adjusted.generation)
+        pending = AdaptiveTuningCoordinator.Pending(
+            param = adjusted.param,
+            value = adjusted.value,
+            appliedAt = appliedAt,
+            generation = adjusted.generation,
+            networkKey = networkKey,
+        )
         LogUtil.i(
             AppConfig.TAG,
             "Adaptive engine: probing ${adjusted.param}=${adjusted.value} on ${NetworkIdentity.redact(networkKey)}"
@@ -186,6 +194,13 @@ internal object AdaptiveTuningEngine {
 
     private fun resolveProbe(now: Long, success: Boolean) {
         val current = pending ?: return
+        // A result that arrives after the scope moved must not be booked against the new network or a stopped tunnel.
+        if (!AdaptiveTuningCoordinator.isResultCurrent(current, networkKey) || !CoreServiceManager.isRunning()) {
+            pending = null
+            NetworkTuningStore.clearPending()
+            LogUtil.i(AppConfig.TAG, "Adaptive engine: stale probe result dropped (${current.param})")
+            return
+        }
         if (success) {
             NetworkTuningStore.recordSuccess(networkKey, current.param, current.value, now)
             LogUtil.i(AppConfig.TAG, "Adaptive engine: accepted ${current.param}=${current.value}")
@@ -217,20 +232,90 @@ internal object AdaptiveTuningEngine {
         return request.copy(value = clamped.toString())
     }
 
+    /**
+     * The value the **final config build** would emit for [param] right now.
+     *
+     * This is deliberately not the stored string: a candidate is a no-op only if it equals the value after the
+     * default, the user's override and the clamp have been applied. Keeping this in sync with the builder is what
+     * stops a probe like `KEEPALIVE_IDLE=30` from reloading the core when the effective default is already 30.
+     * `null` means "not resolvable here"; the policy then falls back to its record-only behaviour.
+     */
+    private fun currentEffectiveValue(
+        ctx: Context,
+        mode: TuningPolicy.Mode,
+        param: TuningPolicy.Param,
+    ): String? {
+        val learned = NetworkTuningStore.valuesForBuild(networkKey, mode)[param]
+
+        fun configuredInt(key: String, default: Int, min: Int, max: Int, label: String): Int =
+            CoreSettings.source.int(key = key, default = default, min = min, max = max, label = label)
+
+        return when (param) {
+            TuningPolicy.Param.KEEPALIVE_IDLE -> KeepAlivePolicy.idle(
+                configured = configuredInt(
+                    AppConfig.PREF_TCP_KEEPALIVE_IDLE,
+                    KeepAlivePolicy.DEFAULT_IDLE_SECONDS,
+                    KeepAlivePolicy.IDLE_RANGE.first,
+                    KeepAlivePolicy.IDLE_RANGE.last,
+                    "TCP keep-alive idle",
+                ),
+                tuned = learned?.toIntOrNull(),
+            ).toString()
+
+            TuningPolicy.Param.KEEPALIVE_INTERVAL -> KeepAlivePolicy.interval(
+                configured = configuredInt(
+                    AppConfig.PREF_TCP_KEEPALIVE_INTERVAL,
+                    KeepAlivePolicy.DEFAULT_INTERVAL_SECONDS,
+                    KeepAlivePolicy.INTERVAL_RANGE.first,
+                    KeepAlivePolicy.INTERVAL_RANGE.last,
+                    "TCP keep-alive interval",
+                ),
+                tuned = learned?.toIntOrNull(),
+            ).toString()
+
+            TuningPolicy.Param.MTU -> {
+                val base = SettingsManager.getVpnMtu()
+                val tuned = learned?.toIntOrNull()
+                (if (tuned == null) base else MtuProbePolicy.clampToHint(tuned, NetworkEnvironment.linkMtuHint(ctx)))
+                    .toString()
+            }
+
+            TuningPolicy.Param.CONN_IDLE -> (
+                    learned?.toIntOrNull()
+                        ?: configuredInt(AppConfig.PREF_CONN_IDLE, 300, 30, 3600, "Connection idle")
+                    ).toString()
+
+            else -> null
+        }
+    }
+
     private fun sample(): AdaptiveSample {
         val current = byteCounter()
         val previous = lastByteCounter
         lastByteCounter = current
         if (previous < 0 || current < previous) {
-            return AdaptiveSample(AdaptiveWatchdog.Metrics.HEALTHY, bytes = 0, evidence = false)
+            return AdaptiveSample(AdaptiveWatchdog.Metrics.UNKNOWN, bytes = 0, evidence = false)
         }
         val delta = current - previous
-        val metrics = if (startFailures == 0) {
-            AdaptiveWatchdog.Metrics.HEALTHY
-        } else {
-            AdaptiveWatchdog.Metrics(startFailures = startFailures, successRatePct = 0)
-        }
+        // Only two signals exist in this build: the core's start outcome and a UID-level traffic delta. The delta is
+        // aggregate (it also counts background app traffic), so it is used as "the device kept moving bytes" and never
+        // as a success rate, TTFB or stall measurement. The missing signals stay `null`; a zero here would have been
+        // read as a healthy window.
+        val metrics = AdaptiveWatchdog.Metrics(startFailures = startFailures)
         return AdaptiveSample(metrics, bytes = delta, evidence = delta > 0)
+    }
+
+    /**
+     * Whether an MTU probe can reach the generated config in this run mode.
+     *
+     * The Xray `tun` inbound is the only place the tuned MTU is written (`CoreConfigManager.configureInbounds`).
+     * HEV and root tunnels build their own YAML from the stored setting, and the VpnService interface keeps the MTU it
+     * was established with — a probe there would cost a reload and record a success for a value nothing applied.
+     */
+    private fun mtuWritableNow(): Boolean {
+        if (!SettingsManager.isVpnMode()) return false
+        if (SettingsManager.isUsingHevTun()) return false
+        return !SettingsManager.isRootMode()
     }
 
     private fun byteCounter(): Long = runCatching {

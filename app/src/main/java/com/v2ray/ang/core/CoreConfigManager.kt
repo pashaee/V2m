@@ -30,21 +30,8 @@ object CoreConfigManager {
     @Volatile
     private var initConfigCacheWithTun: String? = null
 
-    // C2/C3: captured at the start of a config build so pin keys and tuned values follow the running network.
-    @Volatile
-    private var buildNetworkKey: String = NetworkIdentity.UNKNOWN
-
-    @Volatile
-    private var buildMtuHint: Int? = null
-
-    private val tunedForBuild: Map<TuningPolicy.Param, String>
-        get() = NetworkTuningStore.valuesForBuild(buildNetworkKey, SettingsManager.getTuningMode())
-
-    private fun mtuForBuild(base: Int): Int {
-        if (!SettingsManager.isAdaptiveTuningEnabled()) return base
-        val tuned = tunedForBuild[TuningPolicy.Param.MTU]?.toIntOrNull() ?: return base
-        return MtuProbePolicy.clampToHint(tuned, buildMtuHint)
-    }
+    // ME-012: no mutable per-build fields here. Each build captures an immutable BuildTuning snapshot
+    // (network key, MTU hint, learned values) and passes it to every consumer.
 
     private val IPV4_REGEX = Regex("""^(\d{1,3}\.){3}\d{1,3}$""")
 
@@ -196,7 +183,9 @@ object CoreConfigManager {
         val preferIpv6 = MmkvManager.decodeSettingsBool(AppConfig.PREF_PREFER_IPV6) == true
         val shouldResolveOutbound = !isSpeedtest &&
                 !isIpAddress(dynAddress) &&
-                MmkvManager.decodeSettingsString(AppConfig.PREF_OUTBOUND_DOMAIN_RESOLVE_METHOD, "1") == "1"
+                SettingsDefaults.outboundDomainResolveMethod(
+                    MmkvManager.decodeSettingsString(AppConfig.PREF_OUTBOUND_DOMAIN_RESOLVE_METHOD)
+                ) == "1"
         val resolvedServerIps = if (shouldResolveOutbound) {
             HttpUtil.resolveHostToIP(dynAddress, preferIpv6)?.takeIf { it.isNotEmpty() }
         } else {
@@ -308,7 +297,9 @@ object CoreConfigManager {
         }
         val socksUsername = SettingsManager.getSocksUsername()
         val socksPassword = SettingsManager.getSocksPassword()
-        val enableUdp = MmkvManager.decodeSettingsBool(AppConfig.PREF_SOCKS_ENABLE_UDP, true)
+        val enableUdp = SettingsDefaults.socksEnableUdp(
+            MmkvManager.decodeSettingsBoolOrNull(AppConfig.PREF_SOCKS_ENABLE_UDP)
+        )
 
         val standardSniffing = {
             JsonObject().apply {
@@ -638,7 +629,7 @@ object CoreConfigManager {
         val aetherConversion = AetherMasqueJson.convert(json, SettingsManager.getAetherListenPort())
 
         if (!needTun()) {
-            return JsonUtil.toJsonPretty(json)?.let { ConfigResult(true, configContext.guid, FinalMaskSanitizer.sanitizeConfigJson(it)) } ?: result
+            return finalizeCustomConfig(json)?.let { ConfigResult(true, configContext.guid, it) } ?: result
         }
 
         // Check whether package names need to be replaced with UIDs
@@ -682,25 +673,37 @@ object CoreConfigManager {
             AetherMasqueJson.dropUnreachableInboundRules(json)
         }
 
-        return JsonUtil.toJsonPretty(json)?.let { ConfigResult(true, configContext.guid, it) } ?: result
+        return finalizeCustomConfig(json)?.let { ConfigResult(true, configContext.guid, it) } ?: result
     }
+
+    /**
+     * ME-008: the single final boundary for **every** Custom JSON result.
+     *
+     * Both `needTun() == true` and `false` pass through here, so the fragment/noise ban is applied to the
+     * executable config on both paths. Only the banned mask elements are removed; allowed masks and any
+     * unknown fields remain untouched (the sanitizer returns the input verbatim when nothing matched).
+     */
+    internal fun finalizeCustomConfig(json: JsonObject): String? =
+        JsonUtil.toJsonPretty(json)?.let { FinalMaskSanitizer.sanitizeConfigJson(it) }
 
     /**
      * Build one unified configuration for every non-custom profile type.
      */
     private fun buildUnifiedConfig(configContext: CoreConfigContext): V2rayConfig {
         require(configContext.resolvedOutbounds.isNotEmpty()) { "resolvedOutbounds must not be empty for a non-CUSTOM context" }
-        buildNetworkKey = NetworkEnvironment.currentKey(configContext.context)
-        buildMtuHint = NetworkEnvironment.linkMtuHint(configContext.context)
-        TuningOverlay.values = tunedForBuild
+        // ME-012: one immutable snapshot for this build only; overlapping builds cannot interfere.
+        val tuning = BuildTuning.capture(
+            networkKey = NetworkEnvironment.currentKey(configContext.context),
+            mtuHint = NetworkEnvironment.linkMtuHint(configContext.context),
+        )
         val primaryResolvedOutbound = configContext.resolvedOutbounds.first()
 
         val v2rayConfig = initV2rayConfig(configContext)
         v2rayConfig.log.loglevel = MmkvManager.decodeSettingsString(AppConfig.PREF_LOGLEVEL) ?: "warning"
         v2rayConfig.remarks = primaryResolvedOutbound.profile.remarks
 
-        configureInbounds(v2rayConfig)
-        applyConnIdle(v2rayConfig)
+        configureInbounds(v2rayConfig, tuning)
+        applyConnIdle(v2rayConfig, tuning)
 
         if (v2rayConfig.outbounds.isNotEmpty()) {
             v2rayConfig.outbounds.removeAt(0)
@@ -717,11 +720,12 @@ object CoreConfigManager {
                 v2rayConfig = v2rayConfig,
                 policyGroupBalancerTags = policyGroupBalancerTags,
                 balancerStrategies = balancerStrategies,
+                tuning = tuning,
             )
         }
 
         configureRouting(configContext, v2rayConfig, policyGroupBalancerTags)
-        configureFakeDns(v2rayConfig)
+        configureFakeDns(v2rayConfig, tuning)
         // HI-05: decide the resolver bootstrap once and use it for both the DNS block and the hijack gate.
         val dnsPlan = buildDnsBootstrapPlan()
         configureDns(configContext, v2rayConfig, policyGroupBalancerTags, dnsPlan)
@@ -749,8 +753,8 @@ object CoreConfigManager {
 
         applyObservability(v2rayConfig, balancerStrategies)
         applySpeedDisabled(v2rayConfig)
-        resolveOutboundDomainsToHosts(v2rayConfig)
-        ensureServerHostPinned(v2rayConfig)
+        resolveOutboundDomainsToHosts(v2rayConfig, tuning)
+        ensureServerHostPinned(v2rayConfig, tuning)
 
         return v2rayConfig
     }
@@ -766,6 +770,7 @@ object CoreConfigManager {
         v2rayConfig: V2rayConfig,
         policyGroupBalancerTags: MutableMap<String, String>,
         balancerStrategies: MutableList<BalancerStrategy>,
+        tuning: BuildTuning,
     ) {
         if (resolvedOutbound.tag in existingTags) {
             LogUtil.w(AppConfig.TAG, "Resolved outbound tag '${resolvedOutbound.tag}' already exists, skipping duplicated entry")
@@ -778,6 +783,7 @@ object CoreConfigManager {
                 prepend = prepend,
                 existingTags = existingTags,
                 v2rayConfig = v2rayConfig,
+                tuning = tuning,
             )
 
             CoreResolvedType.PROXYCHAIN -> handleProxyChainResolvedOutbound(
@@ -785,6 +791,7 @@ object CoreConfigManager {
                 prepend = prepend,
                 existingTags = existingTags,
                 v2rayConfig = v2rayConfig,
+                tuning = tuning,
             )
 
             CoreResolvedType.POLICYGROUP -> handlePolicyGroupResolvedOutbound(
@@ -794,6 +801,7 @@ object CoreConfigManager {
                 v2rayConfig = v2rayConfig,
                 policyGroupBalancerTags = policyGroupBalancerTags,
                 balancerStrategies = balancerStrategies,
+                tuning = tuning,
             )
         }
     }
@@ -806,12 +814,13 @@ object CoreConfigManager {
         prepend: Boolean,
         existingTags: MutableSet<String>,
         v2rayConfig: V2rayConfig,
+        tuning: BuildTuning,
     ) {
         val profile = resolvedOutbound.resolvedProfiles.firstOrNull() ?: run {
             LogUtil.w(AppConfig.TAG, "NORMAL resolved outbound '${resolvedOutbound.tag}' has empty resolvedProfiles, skipping")
             return
         }
-        val outbound = convertProfile2Outbound(profile) ?: run {
+        val outbound = convertProfile2Outbound(profile, tuning) ?: run {
             LogUtil.w(AppConfig.TAG, "Could not convert NORMAL resolved outbound '${resolvedOutbound.tag}' profile to outbound, skipping")
             return
         }
@@ -832,9 +841,10 @@ object CoreConfigManager {
         prepend: Boolean,
         existingTags: MutableSet<String>,
         v2rayConfig: V2rayConfig,
+        tuning: BuildTuning,
     ) {
         val chainOutbounds = resolvedOutbound.resolvedProfiles
-            .mapNotNull { convertProfile2Outbound(it) }
+            .mapNotNull { convertProfile2Outbound(it, tuning) }
             .toMutableList()
         if (chainOutbounds.isEmpty()) {
             LogUtil.w(AppConfig.TAG, "PROXYCHAIN resolved outbound '${resolvedOutbound.tag}' has no valid profiles, skipping")
@@ -892,9 +902,10 @@ object CoreConfigManager {
         v2rayConfig: V2rayConfig,
         policyGroupBalancerTags: MutableMap<String, String>,
         balancerStrategies: MutableList<BalancerStrategy>,
+        tuning: BuildTuning,
     ) {
         val memberPairs = resolvedOutbound.resolvedProfiles.mapNotNull { profile ->
-            convertProfile2Outbound(profile)?.let { ob -> ob to profile }
+            convertProfile2Outbound(profile, tuning)?.let { ob -> ob to profile }
         }
         if (memberPairs.isEmpty()) {
             LogUtil.w(AppConfig.TAG, "POLICYGROUP resolved outbound '${resolvedOutbound.tag}' has no valid member outbounds, skipping")
@@ -1012,7 +1023,7 @@ object CoreConfigManager {
     /**
      * Configure inbound listeners and related runtime options.
      */
-    private fun configureInbounds(v2rayConfig: V2rayConfig) {
+    private fun configureInbounds(v2rayConfig: V2rayConfig, tuning: BuildTuning) {
         val inbound1 = v2rayConfig.inbounds.firstOrNull() ?: return
 
         val vpn = SettingsManager.isVpnMode()
@@ -1037,7 +1048,9 @@ object CoreConfigManager {
         )
         inbound1.listen = socksPlan.listen
         inbound1.port = socksPort
-        inbound1.settings?.udp = MmkvManager.decodeSettingsBool(AppConfig.PREF_SOCKS_ENABLE_UDP, true)
+        inbound1.settings?.udp = SettingsDefaults.socksEnableUdp(
+            MmkvManager.decodeSettingsBoolOrNull(AppConfig.PREF_SOCKS_ENABLE_UDP)
+        )
         if (socksPlan.auth == "password") {
             inbound1.settings?.auth = "password"
             inbound1.settings?.accounts = listOf(
@@ -1050,7 +1063,7 @@ object CoreConfigManager {
             inbound1.settings?.auth = "noauth"
             inbound1.settings?.accounts = null
         }
-        val fakedns = isFakeDnsActive()
+        val fakedns = isFakeDnsActive(tuning)
         val sniffAllTlsAndHttp =
             MmkvManager.decodeSettingsBool(AppConfig.PREF_SNIFFING_ENABLED, true) != false
         inbound1.sniffing?.enabled = fakedns || sniffAllTlsAndHttp
@@ -1095,7 +1108,7 @@ object CoreConfigManager {
 
         if (needTun()) {
             val inboundTun = v2rayConfig.inbounds.firstOrNull { e -> e.tag == "tun" }
-            inboundTun?.settings?.mtu = mtuForBuild(SettingsManager.getVpnMtu())
+            inboundTun?.settings?.mtu = tuning.mtu(SettingsManager.getVpnMtu())
             inboundTun?.sniffing = inbound1.sniffing
         }
     }
@@ -1103,8 +1116,8 @@ object CoreConfigManager {
     /**
      * Enable fake DNS when local DNS and fake DNS are both enabled.
      */
-    private fun configureFakeDns(v2rayConfig: V2rayConfig) {
-        if (isFakeDnsActive()) {
+    private fun configureFakeDns(v2rayConfig: V2rayConfig, tuning: BuildTuning) {
+        if (isFakeDnsActive(tuning)) {
             v2rayConfig.fakedns = listOf(V2rayConfig.FakednsBean(ipPool = AppConfig.FAKEDNS_POOL))
         }
     }
@@ -1113,11 +1126,11 @@ object CoreConfigManager {
      * Fake DNS only works when the DNS module itself is enabled; sniffing and the DNS module must agree,
      * otherwise `destOverride` advertises a `fakedns` sniffer with no pool behind it.
      */
-    private fun isFakeDnsActive(): Boolean {
+    private fun isFakeDnsActive(tuning: BuildTuning): Boolean {
         val local = MmkvManager.decodeSettingsBool(AppConfig.PREF_LOCAL_DNS_ENABLED) == true
         val user = MmkvManager.decodeSettingsBool(AppConfig.PREF_FAKE_DNS_ENABLED) == true
-        val tuned = SettingsManager.isAdaptiveTuningEnabled() &&
-                tunedForBuild[TuningPolicy.Param.FAKE_DNS] == "true"
+        val tuned = tuning.adaptive &&
+                tuning.value(TuningPolicy.Param.FAKE_DNS) == "true"
         return FakeDnsPolicy.isActive(local, user, tuned)
     }
     /**
@@ -1245,16 +1258,16 @@ object CoreConfigManager {
      * This is housekeeping, not the fix for connections dying on mobile networks: keep-alive
      * (`sockopt.tcpKeepAliveIdle`, see CoreOutboundBuilder) is what actually holds a NAT mapping open.
      */
-    private fun applyConnIdle(v2rayConfig: V2rayConfig) {
+    private fun applyConnIdle(v2rayConfig: V2rayConfig, tuning: BuildTuning) {
         val policy = v2rayConfig.policy ?: return
         val level = policy.levels["8"] ?: policy.levels.values.firstOrNull() ?: return
-        val tunedConnIdle = if (SettingsManager.isAdaptiveTuningEnabled()) {
-            tunedForBuild[TuningPolicy.Param.CONN_IDLE]?.toIntOrNull()
+        val tunedConnIdle = if (tuning.adaptive) {
+            tuning.int(TuningPolicy.Param.CONN_IDLE)
         } else null
         level.connIdle = (tunedConnIdle
             ?: MmkvManager.decodeSettingsInt(AppConfig.PREF_CONN_IDLE, 300)).coerceIn(30, 3600)
-        if (SettingsManager.isAdaptiveTuningEnabled()) {
-            tunedForBuild[TuningPolicy.Param.HANDSHAKE_TIMEOUT]?.toIntOrNull()?.let {
+        if (tuning.adaptive) {
+            tuning.int(TuningPolicy.Param.HANDSHAKE_TIMEOUT)?.let {
                 level.handshake = it.coerceIn(4, 60)
             }
         }
@@ -1310,7 +1323,7 @@ object CoreConfigManager {
             // Iranian mobile networks often have unroutable IPv6, so never hand out AAAA while the TUN has no
             // IPv6 address. The exact enum spelling is not proven for this core build, so it is emitted only
             // while the capability cache allows it; CoreServiceManager drops it after a rejected start.
-            queryStrategy = dnsQueryStrategy(),
+            queryStrategy = dnsQueryStrategy(configContext),
             enableParallelQuery = if (servers.size > 1) true else null
         )
 
@@ -1379,12 +1392,25 @@ object CoreConfigManager {
 
     /**
      * The value for `dns.queryStrategy`, or null when the core is known not to accept it.
+     *
+     * `UseIPv4` is emitted not only when the user disabled IPv6 but also when the *current* link reports no IPv6
+     * default route: an AAAA answer cannot be used there and only makes applications wait for their fallback. The
+     * user's IPv6 setting is not rewritten, and an unknown link state keeps the old value.
      */
-    private fun dnsQueryStrategy(): String? {
+    private fun dnsQueryStrategy(configContext: CoreConfigContext): String? {
         if (CoreConfigCapabilities.isDnsQueryStrategySupported() == false) {
             return null
         }
-        return if (MmkvManager.decodeSettingsBool(AppConfig.PREF_IPV6_ENABLED)) "UseIP" else "UseIPv4"
+        val ipv6Enabled = MmkvManager.decodeSettingsBool(AppConfig.PREF_IPV6_ENABLED)
+        val linkHasIpv6 = NetworkEnvironment.hasIpv6DefaultRoute(configContext.context)
+        val strategy = DnsQueryStrategyPolicy.of(ipv6Enabled, linkHasIpv6)
+        if (ipv6Enabled && linkHasIpv6 == false) {
+            LogUtil.i(
+                AppConfig.TAG,
+                "IPv6 is enabled but this link has no IPv6 default route; dns.queryStrategy=UseIPv4 for this build"
+            )
+        }
+        return strategy
     }
 
     private fun buildDnsHostsFromRoutingRules(configContext: CoreConfigContext): MutableMap<String, Any> {
@@ -1436,13 +1462,23 @@ object CoreConfigManager {
 
     /**
      * Resolves the configured resolver hostnames once so the DNS block can pin them (HI-05).
+     *
+     * The entry list comes from one place only: [SettingsManager.getRemoteDnsServers], which already falls back
+     * to [AppConfig.DNS_PROXY] when the user's value is empty or unusable. A second literal fallback here (the
+     * previous `ifEmpty { listOf("https://1.1.1.1/dns-query") }`) was a hardcoded resolver that silently differed
+     * from the one the DNS module used, so it is gone. The lookup budget keeps a blocked DoH/DoT host from
+     * stretching the start path.
      */
     private fun buildDnsBootstrapPlan(): DnsBootstrapPolicy.Plan {
         val resolvers = SettingsManager.getRemoteDnsServers()
-            .ifEmpty { listOf("https://1.1.1.1/dns-query") }
         val preferIpv6 = MmkvManager.decodeSettingsBool(AppConfig.PREF_PREFER_IPV6) == true
-        return DnsBootstrapPolicy.plan(resolvers) { host ->
-            HttpUtil.resolveHostToIP(host, preferIpv6)
+        return DnsBootstrapPolicy.plan(
+            entries = resolvers,
+            now = System::currentTimeMillis,
+            budgetMs = DnsBootstrapPolicy.DEFAULT_LOOKUP_BUDGET_MS,
+            perLookupMs = HttpUtil.DNS_TIMEOUT_MS,
+        ) { host, timeoutMs ->
+            HttpUtil.resolveHostToIP(host, preferIpv6, timeoutMs)
         }
     }
 
@@ -1452,7 +1488,11 @@ object CoreConfigManager {
      * A poisoned answer is dropped; the last validated set is reused while fresh (24 h), and when nothing
      * usable exists the domain is left unpinned so the core resolves it through the configured DNS.
      */
-    private fun validatedPins(domain: String, preferIpv6: Boolean): List<String>? {
+    private fun validatedPins(domain: String, preferIpv6: Boolean, networkKey: String): List<String>? {
+        // Phase 3: capture the handover generation *before* the lookup. An answer that arrives after a handover
+        // belongs to the previous network and must not be persisted as a fresh pin (the current build may still use
+        // it, but it will be revalidated on the next one).
+        val generationAtStart = DnsPinStore.currentGeneration()
         val raw = HttpUtil.resolveHostToIP(domain, preferIpv6)
         val validated = if (isLocalDomain(domain)) {
             raw.orEmpty()
@@ -1461,19 +1501,29 @@ object CoreConfigManager {
         }
 
         if (validated.isNotEmpty()) {
-            runCatching {
-                MmkvManager.encodeSettings(
-                    DnsPinStore.pinKey(buildNetworkKey, domain),
-                    DnsPinCache.encode(validated, System.currentTimeMillis()),
+            val stored = runCatching {
+                DnsPinStore.saveIfFresh(
+                    networkKey = networkKey,
+                    host = domain,
+                    ips = validated,
+                    now = System.currentTimeMillis(),
+                    lookupGeneration = generationAtStart,
+                )
+            }.getOrElse { false }
+            if (!stored) {
+                LogUtil.w(
+                    AppConfig.TAG,
+                    "Address for '$domain' arrived after a network change; not cached (it will be revalidated)"
                 )
             }
             return validated
         }
 
-        val cached = DnsPinCache.decode(
-            MmkvManager.decodeSettingsString(DnsPinStore.pinKey(buildNetworkKey, domain)),
-            System.currentTimeMillis(),
-        )
+        val cached = DnsPinStore.load(networkKey, domain, System.currentTimeMillis())
+            ?: DnsPinCache.decode(
+                MmkvManager.decodeSettingsString(DnsPinStore.pinKey(networkKey, domain)),
+                System.currentTimeMillis(),
+            )
         if (cached != null) {
             LogUtil.w(
                 AppConfig.TAG,
@@ -1491,8 +1541,11 @@ object CoreConfigManager {
     /**
      * Resolve outbound domains to IPs and write resolved hosts to DNS map.
      */
-    private fun resolveOutboundDomainsToHosts(v2rayConfig: V2rayConfig) {
-        if (MmkvManager.decodeSettingsString(AppConfig.PREF_OUTBOUND_DOMAIN_RESOLVE_METHOD, "1") != "1") {
+    private fun resolveOutboundDomainsToHosts(v2rayConfig: V2rayConfig, tuning: BuildTuning) {
+        if (SettingsDefaults.outboundDomainResolveMethod(
+                MmkvManager.decodeSettingsString(AppConfig.PREF_OUTBOUND_DOMAIN_RESOLVE_METHOD)
+            ) != "1"
+        ) {
             return
         }
 
@@ -1517,7 +1570,7 @@ object CoreConfigManager {
             }
 
             // HI-04: only a validated (non-bogon) answer may be pinned; a poisoned one must not be.
-            val resolvedIps = validatedPins(domain, preferIpv6)
+            val resolvedIps = validatedPins(domain, preferIpv6, tuning.networkKey)
             if (resolvedIps.isNullOrEmpty()) {
                 LogUtil.d(AppConfig.TAG, "No validated address for '$domain'; leaving the domain as-is")
                 continue
@@ -1545,7 +1598,7 @@ object CoreConfigManager {
      * the tunnel exists. Resolve it once with the system resolver (bounded + cached by HttpUtil) and pin the
      * answer in `dns.hosts`, so the core never depends on the tunnel to find the server that builds it.
      */
-    private fun ensureServerHostPinned(v2rayConfig: V2rayConfig) {
+    private fun ensureServerHostPinned(v2rayConfig: V2rayConfig, tuning: BuildTuning) {
         val dns = v2rayConfig.dns ?: return
         val hosts = dns.hosts?.toMutableMap() ?: mutableMapOf()
         val preferIpv6 = MmkvManager.decodeSettingsBool(AppConfig.PREF_PREFER_IPV6)
@@ -1555,7 +1608,7 @@ object CoreConfigManager {
             if (address.isNullOrEmpty() || isIpAddress(address) || hosts.containsKey(address)) {
                 return@forEach
             }
-            val resolved = validatedPins(address, preferIpv6) ?: return@forEach
+            val resolved = validatedPins(address, preferIpv6, tuning.networkKey) ?: return@forEach
             if (resolved.isEmpty()) return@forEach
             hosts[address] = if (resolved.size == 1) resolved[0] else resolved
             outbound.ensureSockopt().domainStrategy = "UseIP"
@@ -1566,8 +1619,8 @@ object CoreConfigManager {
     /**
      * Convert one profile object into one outbound object.
      */
-    private fun convertProfile2Outbound(profileItem: ProfileItem): V2rayConfig.OutboundBean? {
-        return CoreOutboundBuilder.convert(profileItem)
+    private fun convertProfile2Outbound(profileItem: ProfileItem, tuning: BuildTuning): V2rayConfig.OutboundBean? {
+        return CoreOutboundBuilder.convert(profileItem, tuning)
     }
 
     //endregion
@@ -1607,6 +1660,11 @@ object CoreConfigManager {
 
     /**
      * Configure routing domain strategy and append enabled user rules.
+     *
+     * Phase-3 order (see `RoutingPreRules`): UDP guards → Telegram/Instagram pre-rules → user rulesets → IPv6 drop.
+     * The DNS dispatch rules are inserted at index 0 afterwards (`configureDns`, `configureLocalDns`,
+     * `configureRootModeDns`), so they stay ahead of every rule below and cannot be captured by a `network: udp`
+     * guard.
      */
     private fun configureRouting(
         configContext: CoreConfigContext,
@@ -1617,8 +1675,7 @@ object CoreConfigManager {
             MmkvManager.decodeSettingsString(AppConfig.PREF_ROUTING_DOMAIN_STRATEGY)
                 ?: "AsIs"
 
-        // Order matters: Telegram first (IP-based), then the user rulesets, then the forced QUIC block +
-        // IPv6 drop, and the catch-all last (elsewhere).
+        appendUdpGuards(configContext, v2rayConfig)
         appendTelegramPreRules(v2rayConfig)
 
         val rulesetItems = MmkvManager.decodeRoutingRulesets()
@@ -1626,7 +1683,7 @@ object CoreConfigManager {
             appendRoutingUserRule(configContext, key, v2rayConfig, policyGroupBalancerTags)
         }
 
-        appendQuicAndIpv6Rules(configContext, v2rayConfig)
+        appendIpv6Tail(v2rayConfig)
     }
 
     /**
@@ -1636,7 +1693,8 @@ object CoreConfigManager {
      * 1. Telegram (MTProto carries no SNI, so only an IP rule can match it) -> proxy, before any
      *    direct/private/catch-all rule. `geoip:telegram` exists in the bundled geoip.dat; the explicit CIDRs
      *    keep working when the asset is replaced by a build without that category.
-     * 2. The QUIC (UDP/443) policy: proxy (default), block (force TCP) or direct.
+     * 2. The QUIC (UDP/443) policy is **not** appended here: it is emitted before this call (see
+     *    [appendUdpGuards]) because a destination-only rule must not shadow it.
      */
     private fun appendTelegramPreRules(v2rayConfig: V2rayConfig) {
         // C2: Telegram (IP) + Instagram/Meta (domain) both go to the selected proxy, never Aether/direct.
@@ -1645,39 +1703,85 @@ object CoreConfigManager {
     }
 
     /**
-     * The tail of the pre-rules: QUIC/UDP-443 and the IPv6 drop (PERF-06).
+     * The UDP guards, emitted before every destination rule (phase-3 decision 2a/2c).
      *
-     * Appended **after** the user rulesets on purpose: a user (or the Aether media carve-out in C5) rule for
-     * udp/443 must win over the forced CF block, which in turn must win over the final catch-all.
+     * The previous build appended the QUIC/UDP-443 rule **after** the pre-rules and the user rulesets, so an
+     * Instagram/Telegram/X destination rule (or any user `proxy` row) matched first and the CF block never applied
+     * to exactly the traffic it was written for. A destination-only proxy row is not an explicit QUIC exception: the
+     * only aware product choice that can override the CF default is the stored `pref_quic_policy`
+     * ([QuicRoutingPolicy]). The explicit `proxy` value emits no rule at all (the destination rules keep deciding),
+     * which is the documented priority.
      */
-    private fun appendQuicAndIpv6Rules(configContext: CoreConfigContext, v2rayConfig: V2rayConfig) {
+    private fun appendUdpGuards(configContext: CoreConfigContext, v2rayConfig: V2rayConfig) {
+        // W3 / Aether policy: the Aether listener is a TCP SOCKS proxy, so no UDP may enter it — not even the
+        // Telegram/Instagram pre-rules' UDP. This guard therefore precedes them.
+        val aetherActive = AetherRoutingPolicy.isAetherActive(
+            configContext.resolvedOutbounds.map { it.profile.configType }
+        )
+        if (AetherRoutingPolicy.guards(aetherActive).blockAllUdp) {
+            v2rayConfig.routing.rules.addAll(
+                RoutingPreRules.headRules(true, QuicRoutingPolicy.Action.PROXY)
+            )
+            LogUtil.i(AppConfig.TAG, "Aether is active: all UDP is blocked (the Aether listener carries TCP only)")
+            return
+        }
+
         val cloudflareProfile = configContext.resolvedOutbounds.any { resolved ->
             TransportInvariantPolicy.isCloudflareProfile(
                 resolved.profile.network,
                 resolved.profile.security
             )
         }
-        // W3 / Aether policy: the Aether listener is a TCP SOCKS proxy, so no UDP may enter it.
-        val aetherActive = AetherRoutingPolicy.isAetherActive(
-            configContext.resolvedOutbounds.map { it.profile.configType }
-        )
-        if (AetherRoutingPolicy.guards(aetherActive).blockAllUdp) {
-            v2rayConfig.routing.rules.addAll(RoutingPreRules.tailRules(true, QuicRoutingPolicy.Action.PROXY, false))
-            LogUtil.i(AppConfig.TAG, "Aether is active: all UDP is blocked (the Aether listener carries TCP only)")
-            return
-        }
         val userPolicy = MmkvManager.decodeSettingsString(AppConfig.PREF_QUIC_POLICY)
         val action = QuicRoutingPolicy.actionFor(userPolicy, cloudflareProfile)
         if (QuicRoutingPolicy.isExplicitOverride(userPolicy, cloudflareProfile)) {
             LogUtil.w(AppConfig.TAG, "QUIC/UDP-443: the user override '$userPolicy' wins over the CF default (block)")
         }
-        val blockIpv6 = MmkvManager.decodeSettingsBool(AppConfig.PREF_IPV6_ENABLED) != true &&
-                MmkvManager.decodeSettingsBool(AppConfig.PREF_BLOCK_IPV6_WHEN_DISABLED, true)
-        v2rayConfig.routing.rules.addAll(RoutingPreRules.tailRules(false, action, blockIpv6))
-        if (cloudflareProfile && action == QuicRoutingPolicy.Action.BLOCK) {
-            LogUtil.i(AppConfig.TAG, "QUIC/UDP-443: blocked for the CF profile; Instagram/Facebook fall back to TCP/TLS")
+        v2rayConfig.routing.rules.addAll(RoutingPreRules.headRules(false, action))
+
+        if (action == QuicRoutingPolicy.Action.BLOCK) {
+            logVisionUdp443Conflict(configContext)
+            if (cloudflareProfile) {
+                LogUtil.i(
+                    AppConfig.TAG,
+                    "QUIC/UDP-443: blocked before the destination rules for the CF profile; " +
+                            "Instagram/Telegram/X fall back to TCP/TLS"
+                )
+            }
         }
     }
+
+    /**
+     * Two override levels can disagree: the global QUIC policy and a VLESS profile's `allowUdp443` (the
+     * `xtls-rprx-vision-udp443` flow variant). The routing block wins, because it runs before the outbound is chosen;
+     * the flow variant then has nothing to carry. Saying so once is required — the alternative is a profile switch
+     * that looks enabled and silently does nothing.
+     */
+    private fun logVisionUdp443Conflict(configContext: CoreConfigContext) {
+        val conflicting = configContext.resolvedOutbounds
+            .map { it.profile }
+            .filter { it.allowUdp443 && it.network.equals("tcp", ignoreCase = true) }
+            .map { it.remarks }
+            .distinct()
+        if (conflicting.isEmpty()) return
+        LogUtil.i(
+            AppConfig.TAG,
+            "QUIC/UDP-443 routing block is active: profile(s) ${conflicting.joinToString()} allow UDP/443 " +
+                    "(vision-udp443), but the router drops UDP/443 before the outbound, so that variant carries " +
+                    "nothing. The routing policy wins; choose 'proxy' in the QUIC row to keep QUIC there."
+        )
+    }
+
+    /**
+     * The IPv6 drop. It stays last on purpose: `::/0` would otherwise take every IPv6 flow away from the
+     * Telegram/Instagram/user rules, so it must not be moved to the front with the UDP guards.
+     */
+    private fun appendIpv6Tail(v2rayConfig: V2rayConfig) {
+        val blockIpv6 = MmkvManager.decodeSettingsBool(AppConfig.PREF_IPV6_ENABLED) != true &&
+                MmkvManager.decodeSettingsBool(AppConfig.PREF_BLOCK_IPV6_WHEN_DISABLED, true)
+        v2rayConfig.routing.rules.addAll(RoutingPreRules.ipv6TailRules(blockIpv6))
+    }
+
     /**
      * True for RFC1918 / loopback / link-local / multicast destinations.
      */

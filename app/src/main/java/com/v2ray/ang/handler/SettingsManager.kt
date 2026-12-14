@@ -11,7 +11,10 @@ import com.v2ray.ang.AppConfig.GEOIP_PRIVATE
 import com.v2ray.ang.AppConfig.GEOSITE_PRIVATE
 import com.v2ray.ang.AppConfig.TAG_DIRECT
 import com.v2ray.ang.AppConfig.VPN
+import com.v2ray.ang.core.DefaultRulesets
 import com.v2ray.ang.core.InboundPolicy
+import com.v2ray.ang.core.KeepAlivePolicy
+import com.v2ray.ang.core.SettingsDefaults
 import com.v2ray.ang.core.TuningPolicy
 import com.v2ray.ang.core.SettingsValidation
 import com.v2ray.ang.dto.V2rayConfig
@@ -43,41 +46,6 @@ object SettingsManager {
     @Volatile
     private var runtimeSocksPort: Int? = null
 
-    private val DEFAULT_V2M_ROUTING_RULES_JSON = """
-        [
-          {
-            "remarks": "Iran IP Direct",
-            "ip": ["geoip:ir"],
-            "outboundTag": "direct",
-            "enabled": true
-          },
-          {
-            "remarks": "China IP Direct",
-            "ip": ["geoip:cn"],
-            "outboundTag": "direct",
-            "enabled": true
-          },
-          {
-            "remarks": "Russia IP Direct",
-            "ip": ["geoip:ru"],
-            "outboundTag": "direct",
-            "enabled": true
-          },
-          {
-            "remarks": "Block Porn",
-            "domain": ["geosite:category-porn"],
-            "outboundTag": "block",
-            "enabled": false
-          },
-          {
-            "remarks": "Block Ads",
-            "domain": ["geosite:category-ads-all"],
-            "outboundTag": "block",
-            "enabled": true
-          }
-        ]
-    """.trimIndent()
-
     fun initApp(context: Context) {
         // Runs in every process on every start, so the work itself must be idempotent: the marker (written
         // under the storage lock) makes migrations run once per install, even when only the daemon starts
@@ -96,9 +64,14 @@ object SettingsManager {
         }
     }
 
-    private fun getDefaultV2mRulesets(): MutableList<RulesetItem>? {
-        return JsonUtil.fromJsonSafe(DEFAULT_V2M_ROUTING_RULES_JSON, Array<RulesetItem>::class.java)?.toMutableList()
-    }
+    /**
+     * The seeded default rulesets.
+     *
+     * Moved to [DefaultRulesets] so the install-time seed and the "restore defaults" button in the routing
+     * screen cannot drift apart (they used to be two hand-maintained JSON blobs).
+     */
+    private fun getDefaultV2mRulesets(): MutableList<RulesetItem>? = DefaultRulesets.v2mDefaults()
+
 
     /**
      * Initialize routing rulesets.
@@ -144,9 +117,9 @@ object SettingsManager {
      * @param context The application context.
      * @param type The routing preset type.
      */
-    fun resetRoutingRulesetsFromPresets(context: Context, type: RoutingType) {
-        val rulesetList = getPresetRoutingRulesets(context, type) ?: return
-        resetRoutingRulesetsCommon(rulesetList)
+    fun resetRoutingRulesetsFromPresets(context: Context, type: RoutingType): Boolean {
+        val rulesetList = getPresetRoutingRulesets(context, type) ?: return false
+        return resetRoutingRulesetsCommon(rulesetList)
     }
 
     /**
@@ -165,8 +138,7 @@ object SettingsManager {
                 return false
             }
 
-            resetRoutingRulesetsCommon(rulesetList)
-            return true
+            return resetRoutingRulesetsCommon(rulesetList)
         } catch (e: Exception) {
             LogUtil.e(ANG_PACKAGE, "Failed to reset routing rulesets", e)
             return false
@@ -177,7 +149,7 @@ object SettingsManager {
      * Common method to reset routing rulesets.
      * @param rulesetList The list of rulesets.
      */
-    private fun resetRoutingRulesetsCommon(rulesetList: MutableList<RulesetItem>) {
+    private fun resetRoutingRulesetsCommon(rulesetList: MutableList<RulesetItem>): Boolean {
         val rulesetNew: MutableList<RulesetItem> = mutableListOf()
         MmkvManager.decodeRoutingRulesets()?.forEach { key ->
             if (key.locked == true) {
@@ -186,7 +158,7 @@ object SettingsManager {
         }
 
         rulesetNew.addAll(rulesetList)
-        MmkvManager.encodeRoutingRulesets(rulesetNew)
+        return MmkvManager.encodeRoutingRulesets(rulesetNew)
     }
 
     /**
@@ -208,8 +180,8 @@ object SettingsManager {
      * @param index The index of the ruleset.
      * @param ruleset The RulesetItem to save.
      */
-    fun saveRoutingRuleset(index: Int, ruleset: RulesetItem?) {
-        if (ruleset == null) return
+    fun saveRoutingRuleset(index: Int, ruleset: RulesetItem?): Boolean {
+        if (ruleset == null) return false
 
         var rulesetList = MmkvManager.decodeRoutingRulesets()
         if (rulesetList.isNullOrEmpty()) {
@@ -221,21 +193,21 @@ object SettingsManager {
         } else {
             rulesetList[index] = ruleset
         }
-        MmkvManager.encodeRoutingRulesets(rulesetList)
+        return MmkvManager.encodeRoutingRulesets(rulesetList)
     }
 
     /**
      * Remove a routing ruleset by index.
      * @param index The index of the ruleset.
      */
-    fun removeRoutingRuleset(index: Int) {
-        if (index < 0) return
+    fun removeRoutingRuleset(index: Int): Boolean {
+        if (index < 0) return false
 
         val rulesetList = MmkvManager.decodeRoutingRulesets()
-        if (rulesetList.isNullOrEmpty()) return
+        if (rulesetList.isNullOrEmpty()) return false
 
         rulesetList.removeAt(index)
-        MmkvManager.encodeRoutingRulesets(rulesetList)
+        return MmkvManager.encodeRoutingRulesets(rulesetList)
     }
 
     /**
@@ -243,7 +215,7 @@ object SettingsManager {
      * @return True if bypassing LAN, false otherwise.
      */
     fun routingRulesetsBypassLan(): Boolean {
-        val vpnBypassLan = MmkvManager.decodeSettingsString(AppConfig.PREF_VPN_BYPASS_LAN) ?: "1"
+        val vpnBypassLan = SettingsDefaults.vpnBypassLan(MmkvManager.decodeSettingsString(AppConfig.PREF_VPN_BYPASS_LAN))
         if (vpnBypassLan == "1") {
             return true
         } else if (vpnBypassLan == "2") {
@@ -643,9 +615,11 @@ object SettingsManager {
         ensureDefaultValue(AppConfig.PREF_IP_API_URL, AppConfig.IP_API_URL)
         ensureDefaultValue(AppConfig.PREF_HEV_TUNNEL_RW_TIMEOUT, AppConfig.HEVTUN_RW_TIMEOUT)
         ensureDefaultValue(AppConfig.PREF_MUX_CONCURRENCY, "4")
-        ensureDefaultValue(AppConfig.PREF_QUIC_POLICY, "proxy")
-        ensureDefaultValue(AppConfig.PREF_TCP_KEEPALIVE_IDLE, "25")
-        ensureDefaultValue(AppConfig.PREF_TCP_KEEPALIVE_INTERVAL, "10")
+        // QUIC/UDP-443 is deliberately NOT seeded: an absent value means "auto" (block on a Cloudflare profile,
+        // proxy elsewhere, see QuicRoutingPolicy). Seeding `proxy` wrote an explicit override on every fresh
+        // install and disabled the CF block; an existing stored value is left untouched (the user can pick `auto`).
+        ensureDefaultValue(AppConfig.PREF_TCP_KEEPALIVE_IDLE, KeepAlivePolicy.DEFAULT_IDLE_SECONDS.toString())
+        ensureDefaultValue(AppConfig.PREF_TCP_KEEPALIVE_INTERVAL, KeepAlivePolicy.DEFAULT_INTERVAL_SECONDS.toString())
         ensureDefaultValue(AppConfig.PREF_CONN_IDLE, "300")
         ensureDefaultValue(AppConfig.PREF_FRAGMENT_PROFILE, "default")
         ensureDefaultValue(AppConfig.PREF_GRPC_IDLE_TIMEOUT, "60")
@@ -659,10 +633,26 @@ object SettingsManager {
         ensureDefaultValue(AppConfig.PREF_OBSERVATORY_LEAST_LOAD_METHOD, AppConfig.OBSERVATORY_LEAST_LOAD_METHOD)
         ensureDefaultValue(AppConfig.PREF_OBSERVATORY_LEAST_LOAD_SAMPLING, AppConfig.OBSERVATORY_LEAST_LOAD_SAMPLING)
         ensureDefaultValue(AppConfig.PREF_OBSERVATORY_LEAST_LOAD_TIMEOUT, AppConfig.OBSERVATORY_LEAST_LOAD_TIMEOUT)
+        // ME-002: seed the four keys whose UI/runtime default used to disagree. The seeded value is the
+        // *current runtime* behaviour; an explicit user value (including "0"/false) is never overwritten.
+        ensureDefaultValue(
+            AppConfig.PREF_OUTBOUND_DOMAIN_RESOLVE_METHOD,
+            SettingsDefaults.OUTBOUND_DOMAIN_RESOLVE_METHOD
+        )
+        ensureDefaultValue(AppConfig.PREF_VPN_BYPASS_LAN, SettingsDefaults.VPN_BYPASS_LAN)
+        ensureDefaultValue(AppConfig.PREF_MUX_XUDP_QUIC, SettingsDefaults.MUX_XUDP_QUIC)
+        ensureDefaultBool(AppConfig.PREF_SOCKS_ENABLE_UDP, SettingsDefaults.SOCKS_ENABLE_UDP)
     }
 
     private fun ensureDefaultValue(key: String, default: String) {
-        if (MmkvManager.decodeSettingsString(key).isNullOrEmpty()) {
+        if (SettingsDefaults.shouldSeedString(MmkvManager.decodeSettingsString(key))) {
+            MmkvManager.encodeSettings(key, default)
+        }
+    }
+
+    private fun ensureDefaultBool(key: String, default: Boolean) {
+        // `decodeSettingsBoolOrNull` distinguishes "absent" from an explicit `false`.
+        if (SettingsDefaults.shouldSeedBool(MmkvManager.decodeSettingsBoolOrNull(key))) {
             MmkvManager.encodeSettings(key, default)
         }
     }

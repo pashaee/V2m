@@ -6,7 +6,6 @@ import com.v2ray.ang.root.RootManager.refresh
 import com.v2ray.ang.util.LogUtil
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.util.concurrent.TimeUnit
 
 /**
  * Detects whether the device grants root (`su`) access.
@@ -23,9 +22,12 @@ object RootManager {
     /** Last known result without probing. Defaults to false when never probed. */
     fun cachedRoot(): Boolean = cached ?: false
 
+    /** True once a probe has produced an authoritative allow/deny result in this process. */
+    fun hasCachedResult(): Boolean = cached != null
+
     /**
      * Returns whether root is available, probing once if unknown.
-     * May block while `su` is spawned; avoid calling on the main thread before a probe.
+     * This is a blocking call; use [refresh] from UI and never call it on the main thread on a cache miss.
      */
     fun isRootAvailable(forceRefresh: Boolean = false): Boolean {
         if (!forceRefresh) cached?.let { return it }
@@ -43,17 +45,12 @@ object RootManager {
 
     private fun probe(): Boolean {
         return try {
-            val process = ProcessBuilder("su", "-c", "id -u")
-                .redirectErrorStream(true)
-                .start()
-            val output = process.inputStream.bufferedReader().use { it.readText() }.trim()
-            val finished = process.waitFor(10, TimeUnit.SECONDS)
-            if (!finished) {
-                process.destroy()
-                LogUtil.w(AppConfig.TAG, "RootManager: su probe timed out")
-                return false
+            val result = RootShell.runCommand(listOf("su", "-c", "id -u"), timeoutSeconds = 10)
+            val output = result.output.trim()
+            val isRoot = result.code == 0 && output.lineSequence().lastOrNull()?.trim() == "0"
+            if (result.code < 0) {
+                LogUtil.w(AppConfig.TAG, "RootManager: su probe timed out or failed")
             }
-            val isRoot = process.exitValue() == 0 && output.lineSequence().lastOrNull()?.trim() == "0"
             LogUtil.i(AppConfig.TAG, "RootManager: root available = $isRoot")
             isRoot
         } catch (e: Exception) {

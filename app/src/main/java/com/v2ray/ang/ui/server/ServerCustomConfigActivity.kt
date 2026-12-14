@@ -146,15 +146,15 @@ class ServerCustomConfigActivity : BaseComponentActivity() {
         config.description =
             AngConfigManager.generateDescription(config)
 
-        val savedGuid = MmkvManager.encodeServerConfig(
-            editGuid,
-            config
-        )
-
-        MmkvManager.encodeServerRaw(
-            savedGuid,
-            content
-        )
+        val savedGuid = try {
+            MmkvManager.saveCustomServerConfig(editGuid, config, content)
+        } catch (e: Exception) {
+            // ME-003: the raw payload, metadata and index are one logical write. On failure the old
+            // profile/raw are restored, nothing is published, and the edited text is kept on screen.
+            LogUtil.e(AppConfig.TAG, "Failed to save custom configuration", e)
+            toast(R.string.toast_failure)
+            return false
+        }
 
         toastSuccess(R.string.toast_success)
 

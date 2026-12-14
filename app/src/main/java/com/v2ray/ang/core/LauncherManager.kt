@@ -18,8 +18,17 @@ import com.v2ray.ang.service.CoreRootService
 import com.v2ray.ang.service.CoreVpnService
 import com.v2ray.ang.util.LogUtil
 import com.v2ray.ang.util.Utils
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 
 object LauncherManager {
+
+    private val rootProbeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val rootProbeInFlight = AtomicBoolean(false)
 
     fun startServiceFromToggle(context: Context): Boolean {
         if (MmkvManager.getSelectServer().isNullOrEmpty()) {
@@ -70,6 +79,39 @@ object LauncherManager {
 
     @Throws(Exception::class)
     private fun startContextService(context: Context) {
+        // A cache miss must not turn the caller's main thread into a synchronous `su` probe.
+        if (SettingsManager.isRootMode() && !RootManager.hasCachedResult()) {
+            requestRootProbe(context)
+            return
+        }
+        startContextServiceNow(context)
+    }
+
+    private fun requestRootProbe(context: Context) {
+        if (!rootProbeInFlight.compareAndSet(false, true)) return
+        rootProbeScope.launch {
+            try {
+                val allowed = RootManager.refresh()
+                withContext(Dispatchers.Main) {
+                    if (!allowed) {
+                        context.toast(R.string.toast_root_required)
+                        return@withContext
+                    }
+                    try {
+                        startContextServiceNow(context)
+                    } catch (e: Exception) {
+                        LogUtil.e(AppConfig.TAG, "LauncherManager: start after root probe failed", e)
+                        context.toast(e.message ?: e.javaClass.simpleName)
+                    }
+                }
+            } finally {
+                rootProbeInFlight.set(false)
+            }
+        }
+    }
+
+    @Throws(Exception::class)
+    private fun startContextServiceNow(context: Context) {
         // Note: isRunning check is removed here to avoid loading Native libraries in the UI process.
         // The check is performed in CoreServiceManager when the service starts in the daemon process.
 
@@ -107,7 +149,7 @@ object LauncherManager {
         }
 
         val isRootMode = SettingsManager.isRootMode()
-        if (isRootMode && !RootManager.isRootAvailable()) {
+        if (isRootMode && !RootManager.cachedRoot()) {
             LogUtil.e(AppConfig.TAG, "LauncherManager: root mode requires root but none available")
             error(context.getString(R.string.toast_root_required))
         }

@@ -44,11 +44,26 @@ internal object MmkvRecoveryDecider {
         return action.discard && !action.recover
     }
 
-    /** Maps a CRC/length failure reason to the policy's failure kind (both are corruption). */
-    fun failureFor(reason: String?): MmkvRecoveryPolicy.Failure =
-        if (reason?.contains("length", ignoreCase = true) == true) {
-            MmkvRecoveryPolicy.Failure.CORRUPT
+    /**
+     * Maps a producer's failure reason to the policy's failure kind.
+     *
+     * What the producers actually pass today: `MmkvManager` invokes the MMKV handler only for a CRC
+     * failure or a file-length failure (both corruption), so a real `UNAVAILABLE` signal is not
+     * available from that path. The distinction is kept for callers that do have one, but an unknown
+     * string is treated as the conservative `CORRUPT` case rather than guessing a destructive
+     * recovery from exception text. `MmkvRecoveryPolicy.decide` currently answers the same for both
+     * kinds per store, so this classification cannot introduce a new discard path on its own.
+     */
+    fun failureFor(reason: String?): MmkvRecoveryPolicy.Failure {
+        val value = reason?.lowercase().orEmpty()
+        return if (value.contains("unavailable") ||
+            value.contains("failed to open") ||
+            value.contains("locked") ||
+            value.contains("permission")
+        ) {
+            MmkvRecoveryPolicy.Failure.UNAVAILABLE
         } else {
             MmkvRecoveryPolicy.Failure.CORRUPT
         }
+    }
 }

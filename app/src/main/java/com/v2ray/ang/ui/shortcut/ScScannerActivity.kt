@@ -8,6 +8,7 @@ import com.v2ray.ang.R
 import com.v2ray.ang.extension.toastError
 import com.v2ray.ang.extension.toastSuccess
 import com.v2ray.ang.handler.AngConfigManager
+import com.v2ray.ang.handler.ExternalImportPolicy
 import com.v2ray.ang.ui.base.HelperBaseComponentActivity
 import com.v2ray.ang.ui.main.MainActivity
 
@@ -27,7 +28,14 @@ class ScScannerActivity : HelperBaseComponentActivity() {
     private fun importQRcode() {
         launchQRCodeScanner { scanResult ->
             if (scanResult != null) {
-                val (count, countSub) = AngConfigManager.importBatchConfig(scanResult, "", false)
+                // NC-002 / ME-010: the scanner is an external-style entry point and must be additive.
+                // `append=false` replaced the default group and deleted its payloads; the shared
+                // external-import policy (also used by the v2rayng:// link) is append-only.
+                val (count, countSub) = AngConfigManager.importBatchConfig(
+                    scanResult,
+                    "",
+                    ExternalImportPolicy.append(),
+                )
 
                 if (count + countSub > 0) {
                     toastSuccess(R.string.toast_success)

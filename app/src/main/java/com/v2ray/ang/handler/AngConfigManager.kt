@@ -5,7 +5,7 @@ import android.graphics.Bitmap
 import android.text.TextUtils
 import com.v2ray.ang.AppConfig
 import com.v2ray.ang.core.CoreConfigManager
-import com.v2ray.ang.core.CoreServiceManager
+import com.v2ray.ang.core.DaemonStatus
 import com.v2ray.ang.core.ImportDedupe
 import com.v2ray.ang.core.ImportDedupePlanner
 import com.v2ray.ang.core.SubscriptionFetchPolicy
@@ -580,17 +580,20 @@ object AngConfigManager {
                     )
                 )
             } catch (e: Exception) {
-                LogUtil.e(AppConfig.ANG_PACKAGE, "Update subscription: proxy not ready or other error", e)
+                LogUtil.e(
+                    AppConfig.ANG_PACKAGE,
+                    "Update subscription: proxy not ready or other error (${e.javaClass.simpleName})"
+                )
                 ""
             }
             // ME-16: a direct (outside the tunnel) subscription fetch exposes the URL/token to the ISP path
             // and is usually blocked anyway; it is opt-in now.
             if (configText.isEmpty() && SubscriptionFetchPolicy.canFetchDirectly(
                     optIn = SettingsManager.isDirectSubscriptionFetchAllowed(),
-                    tunnelRunning = CoreServiceManager.isRunning(),
+                    tunnelRunning = DaemonStatus.isRunning(),
                 )
             ) {
-                LogUtil.i(AppConfig.TAG, "Subscription update: ${SubscriptionFetchPolicy.describe(SettingsManager.isDirectSubscriptionFetchAllowed(), CoreServiceManager.isRunning())}")
+                LogUtil.i(AppConfig.TAG, "Subscription update: ${SubscriptionFetchPolicy.describe(SettingsManager.isDirectSubscriptionFetchAllowed(), DaemonStatus.isRunning())}")
                 configText = try {
                     HttpUtil.getUrlContentWithUserAgent(
                         UrlContentRequest(
@@ -600,7 +603,10 @@ object AngConfigManager {
                         )
                     )
                 } catch (e: Exception) {
-                    LogUtil.e(AppConfig.TAG, "Update subscription: Failed to get URL content with user agent", e)
+                    LogUtil.e(
+                        AppConfig.TAG,
+                        "Update subscription: Failed to get URL content with user agent (${e.javaClass.simpleName})"
+                    )
                     ""
                 }
             }
@@ -622,7 +628,10 @@ object AngConfigManager {
                 return SubscriptionUpdateResult(failureCount = 1)
             }
         } catch (e: Exception) {
-            LogUtil.e(AppConfig.TAG, "Failed to update config via subscription", e)
+            LogUtil.e(
+                AppConfig.TAG,
+                "Failed to update config via subscription (${e.javaClass.simpleName})"
+            )
             return SubscriptionUpdateResult(failureCount = 1)
         }
     }

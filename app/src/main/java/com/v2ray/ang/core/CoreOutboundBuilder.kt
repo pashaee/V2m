@@ -26,12 +26,12 @@ object CoreOutboundBuilder {
     private const val VISION_FLOW = "xtls-rprx-vision"
     private const val VISION_FLOW_UDP443 = "xtls-rprx-vision-udp443"
 
-    /** Defaults tuned for Iranian mobile networks (aggressive carrier NAT). */
-    private const val DEFAULT_TCP_KEEPALIVE_IDLE = 25
-    private const val DEFAULT_TCP_KEEPALIVE_INTERVAL = 10
+    /** Defaults come from [KeepAlivePolicy] so the builder, the settings seed and the engine agree. */
 
     /** Dispatches a profile to protocol-specific outbound builder. */
-    fun convert(profileItem: ProfileItem): OutboundBean? {
+    fun convert(profileItem: ProfileItem): OutboundBean? = convert(profileItem, tuning = null)
+
+    internal fun convert(profileItem: ProfileItem, tuning: BuildTuning?): OutboundBean? {
         val outbound = when (profileItem.configType) {
             EConfigType.VMESS -> toOutboundVmess(profileItem)
             EConfigType.SHADOWSOCKS -> toOutboundShadowsocks(profileItem)
@@ -46,7 +46,7 @@ object CoreOutboundBuilder {
         }
 
         outbound ?: return null
-        val ret = updateOutboundWithGlobalSettings(outbound)
+        val ret = updateOutboundWithGlobalSettings(outbound, tuning)
         if (!ret) return null
         return outbound
     }
@@ -70,7 +70,7 @@ object CoreOutboundBuilder {
     }
 
     /** Applies global outbound options (mux, protocol-specific tweaks, etc.). */
-    private fun updateOutboundWithGlobalSettings(outbound: OutboundBean): Boolean {
+    private fun updateOutboundWithGlobalSettings(outbound: OutboundBean, tuning: BuildTuning?): Boolean {
         try {
             var muxEnabled = CoreSettings.source.bool(AppConfig.PREF_MUX_ENABLED, false)
             val protocol = outbound.protocol
@@ -103,7 +103,9 @@ object CoreOutboundBuilder {
                     max = 1024,
                     label = "Mux XUDP concurrency"
                 )
-                outbound.mux?.xudpProxyUDP443 = CoreSettings.source.string(AppConfig.PREF_MUX_XUDP_QUIC, "skip")
+                outbound.mux?.xudpProxyUDP443 = SettingsDefaults.muxXudpQuic(
+                    CoreSettings.source.string(AppConfig.PREF_MUX_XUDP_QUIC)
+                )
                 if (protocol.equals(EConfigType.VLESS.name, true) && outbound.settings?.flow?.isNotEmpty() == true) {
                     outbound.mux?.concurrency = -1
                 }
@@ -114,20 +116,32 @@ object CoreOutboundBuilder {
 
             // Keep-alive keeps long-lived media/MTProto connections alive through aggressive carrier NAT.
             // tcpFastOpen stays off by default: Iranian middleboxes frequently drop SYNs that carry data.
+            // ME-012: a build-scoped snapshot wins over the global overlay so two overlapping builds
+            // cannot read each other's learned keep-alive values.
+            // C4-1: the default (30 s idle / 15 s interval) and its bounds live in KeepAlivePolicy; for a
+            // WS/xhttp profile this socket is the only heartbeat the connection has.
+            val keepAliveIdle = tuning?.int(TuningPolicy.Param.KEEPALIVE_IDLE)
+            val keepAliveInterval = tuning?.int(TuningPolicy.Param.KEEPALIVE_INTERVAL)
             val sockopt = outbound.ensureSockopt()
-            sockopt.tcpKeepAliveIdle = CoreSettings.source.int(
-                key = AppConfig.PREF_TCP_KEEPALIVE_IDLE,
-                default = DEFAULT_TCP_KEEPALIVE_IDLE,
-                min = 5,
-                max = 7200,
-                label = "TCP keep-alive idle"
+            sockopt.tcpKeepAliveIdle = KeepAlivePolicy.idle(
+                configured = CoreSettings.source.int(
+                    key = AppConfig.PREF_TCP_KEEPALIVE_IDLE,
+                    default = KeepAlivePolicy.DEFAULT_IDLE_SECONDS,
+                    min = KeepAlivePolicy.IDLE_RANGE.first,
+                    max = KeepAlivePolicy.IDLE_RANGE.last,
+                    label = "TCP keep-alive idle"
+                ),
+                tuned = keepAliveIdle,
             )
-            sockopt.tcpKeepAliveInterval = CoreSettings.source.int(
-                key = AppConfig.PREF_TCP_KEEPALIVE_INTERVAL,
-                default = DEFAULT_TCP_KEEPALIVE_INTERVAL,
-                min = 1,
-                max = 75,
-                label = "TCP keep-alive interval"
+            sockopt.tcpKeepAliveInterval = KeepAlivePolicy.interval(
+                configured = CoreSettings.source.int(
+                    key = AppConfig.PREF_TCP_KEEPALIVE_INTERVAL,
+                    default = KeepAlivePolicy.DEFAULT_INTERVAL_SECONDS,
+                    min = KeepAlivePolicy.INTERVAL_RANGE.first,
+                    max = KeepAlivePolicy.INTERVAL_RANGE.last,
+                    label = "TCP keep-alive interval"
+                ),
+                tuned = keepAliveInterval,
             )
             // P1 hard ban: TFO is never emitted (middleboxes drop data-carrying SYNs); the pref is read only to log it.
             if (CoreSettings.source.bool(AppConfig.PREF_TCP_FAST_OPEN, false)) {
@@ -847,7 +861,10 @@ object CoreOutboundBuilder {
         }
 
         val domain = HttpUtil.toIdnDomain(profileItem.server.orEmpty())
-        if (CoreSettings.source.string(AppConfig.PREF_OUTBOUND_DOMAIN_RESOLVE_METHOD, "1") != "2") {
+        val resolveMethod = SettingsDefaults.outboundDomainResolveMethod(
+            CoreSettings.source.string(AppConfig.PREF_OUTBOUND_DOMAIN_RESOLVE_METHOD)
+        )
+        if (resolveMethod != "2") {
             return domain
         }
         //Resolve and replace domain

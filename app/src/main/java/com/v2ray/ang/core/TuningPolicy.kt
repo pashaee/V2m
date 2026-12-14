@@ -25,6 +25,17 @@ internal object TuningPolicy {
     const val DEMOTE_HOLD_MS = 6 * 60 * 60_000L
     const val HOUR_MS = 60 * 60_000L
 
+    /**
+     * How long a DEGRADED record stops probing before the engine may measure again.
+     *
+     * Phase 3: the state used to halt exploration **forever** on a network key, so one transient quality drop (a
+     * carrier outage, a CF error burst) permanently froze that network's tuning. The hold is now the same bounded
+     * window as a demoted value: after it, the engine may probe again (still bounded by dwell and the hourly budget),
+     * and a fresh breach re-arms the hold. Nothing is reset — demoted values stay demoted, and a manual reset keeps
+     * working.
+     */
+    const val DEGRADED_HOLD_MS = DEMOTE_HOLD_MS
+
     /** Successes needed before a value is kept with high confidence. */
     const val CONFIDENCE_TARGET = 2
 
@@ -161,7 +172,7 @@ internal object TuningPolicy {
     fun canProbe(record: Record, mode: Mode, now: Long, batteryOk: Boolean = true): Boolean {
         if (mode == Mode.CONSERVATIVE || mode == Mode.MANUAL) return false
         if (!batteryOk) return false
-        if (isProbingHalted(record)) return false
+        if (isProbingHalted(record, now)) return false
         if (record.lastChangeAt > 0 && now - record.lastChangeAt < dwellMs(mode)) return false
         return probesInBucket(record, now) < budgetPerHour(mode)
     }
@@ -169,8 +180,20 @@ internal object TuningPolicy {
     /**
      * The single parameter to explore next, or `null` when there is nothing left to try.
      *
-     * Candidates are skipped when demoted (still inside [DEMOTE_HOLD_MS]) or already applied. The order is stable so
-     * a demote does not reshuffle everything and cause a probe storm.
+     * Candidates are skipped when demoted (still inside [DEMOTE_HOLD_MS]), already applied, or **already equal to
+     * the effective value the generated config carries right now** ([currentValue]). The last rule matters because
+     * the candidate list is static: when the shipped default for a parameter becomes one of its candidates, applying
+     * that candidate would reload the core without changing anything. Comparing against the *effective* value (after
+     * defaults, a user override and clamping) is what makes that a no-op; a stored string is not enough.
+     *
+     * The order is stable so a demote does not reshuffle everything and cause a probe storm. Skipping a no-op
+     * candidate is pure: it neither marks the value accepted nor spends the hourly probe budget.
+     *
+     * @param currentValue returns the value the config build would emit for [Param] right now, or `null` when the
+     *        caller cannot resolve it (then only the record/demote state is used, the historical behaviour)
+     * @param writable returns `false` for a parameter the current run mode cannot actually apply (e.g. the TUN MTU
+     *        when the tunnel is HEV/root). Such a candidate is skipped without spending the hourly probe budget and
+     *        without ever being recorded as a success.
      */
     fun nextProbe(
         record: Record,
@@ -178,16 +201,22 @@ internal object TuningPolicy {
         now: Long,
         verdict: (String) -> Boolean,
         baseline: Baseline = Baseline(),
+        currentValue: (Param) -> String? = { null },
+        writable: (Param) -> Boolean = { true },
     ): Pair<Param, String>? {
         if (!canProbe(record, mode, now)) return null
         Param.entries.forEach { param ->
+            if (!writable(param)) return@forEach
             if (!isAllowed(param, verdict)) return@forEach
             // A parameter that already holds an accepted value is *settled*: exploring it again would make the
             // engine ping-pong between its two candidates forever (caught by AdaptiveSafetyTest).
             if (record.values.containsKey(param)) return@forEach
             val held = record.demoted[param]
             if (held != null && now < held.until) return@forEach
-            val next = candidates(param).firstOrNull { it != held?.value } ?: return@forEach
+            val effective = currentValue(param)
+            val next = candidates(param).firstOrNull { candidate ->
+                candidate != held?.value && candidate != effective
+            } ?: return@forEach
             return param to next
         }
         return null
@@ -263,8 +292,22 @@ internal object TuningPolicy {
     fun isAdaptive(mode: Mode): Boolean = mode == Mode.AUTO || mode == Mode.AGGRESSIVE
 
 
-    /** True when the watchdog must stop probing until something succeeds. */
-    fun isProbingHalted(record: Record): Boolean = record.state == State.DEGRADED
+    /**
+     * True while a DEGRADED record must stop probing.
+     *
+     * The halt is **bounded** ([DEGRADED_HOLD_MS]): a persistent quality drop on an unchanged network key must be
+     * measurable again after the hold instead of freezing that network forever. A record with no `lastChangeAt`
+     * (legacy/decoded data) is treated as halted — its age is unknown, so the conservative reading is kept.
+     *
+     * @param now the clock; a negative value means "the caller only wants the state" and keeps the historical
+     *        reading, while every scheduling path passes a real time
+     */
+    fun isProbingHalted(record: Record, now: Long = -1L): Boolean {
+        if (record.state != State.DEGRADED) return false
+        // A record with no timestamp (legacy/decoded data) or a state-only query: conservative / historical reading.
+        if (record.lastChangeAt <= 0L || now < 0L) return true
+        return now - record.lastChangeAt < DEGRADED_HOLD_MS
+    }
 
     fun hourBucket(now: Long): Long = now / HOUR_MS
 

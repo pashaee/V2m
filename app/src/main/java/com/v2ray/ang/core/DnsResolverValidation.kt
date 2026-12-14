@@ -1,5 +1,7 @@
 package com.v2ray.ang.core
 
+import com.v2ray.ang.util.Utils
+
 /**
  * Save-time validation for the remote DNS preference (ME-18 — residual of HI-05).
  *
@@ -34,6 +36,36 @@ internal object DnsResolverValidation {
 
     fun isValid(raw: String?, lookup: (String) -> List<String>?): Boolean =
         validateRaw(raw, lookup).rejected.isEmpty()
+
+    /**
+     * Fast, network-free validation for the settings dialog.
+     *
+     * A hostname cannot be proven resolvable without I/O, so that check is performed separately and
+     * asynchronously. This method only rejects values that can never be a usable resolver entry.
+     */
+    fun isSyntacticallyValid(raw: String?): Boolean =
+        split(raw).all(::isValidEntry)
+
+    private fun isValidEntry(entry: String): Boolean {
+        // A hostname that needs a bootstrap; whether it resolves is a separate, cancellable step.
+        if (DnsBootstrapPolicy.hostOf(entry) != null) return true
+        if (Utils.isPureIpAddress(entry)) return true
+        if (!entry.contains("://")) return false
+
+        val authority = entry.substringAfter("://")
+            .substringBefore('/')
+            .substringBefore('?')
+            .substringBefore('#')
+            .substringAfterLast('@')
+        val host = if (authority.startsWith("[")) {
+            authority.substringAfter('[').substringBefore(']')
+        } else {
+            authority.substringBefore(':')
+        }
+        return host.equals("localhost", ignoreCase = true) ||
+                Utils.isPureIpAddress(host) ||
+                host.contains('.')
+    }
 
     fun split(raw: String?): List<String> =
         raw.orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }

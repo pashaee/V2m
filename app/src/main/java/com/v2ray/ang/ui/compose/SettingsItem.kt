@@ -18,6 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -26,9 +27,13 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.v2ray.ang.R
+import com.v2ray.ang.core.InputDecision
+import com.v2ray.ang.core.SettingsInputGate
+import kotlinx.coroutines.launch
 
 @Composable
 fun PreferenceGroupHeader(title: String, modifier: Modifier = Modifier) {
@@ -134,9 +139,12 @@ fun SettingsEditItem(
     isPassword: Boolean = false,
     keyboardNumber: Boolean = false,
     validator: ((String) -> Boolean)? = null,
+    suspendValidator: (suspend (String) -> Boolean)? = null,
     validationError: String? = null
 ) {
     var showDialog by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val fallbackError = stringResource(R.string.toast_failure)
     val description = if (isPassword) {
         if (value.isEmpty()) null else "******"
     } else {
@@ -157,13 +165,18 @@ fun SettingsEditItem(
     if (showDialog) {
         var text by remember { mutableStateOf(value) }
         var errorText by remember { mutableStateOf<String?>(null) }
+        var validating by remember { mutableStateOf(false) }
         InputDialog(
             title = title,
             fields = listOf(
                 InputField(
                     label = title,
                     value = text,
-                    visualTransformation = VisualTransformation.None
+                    visualTransformation = if (isPassword) {
+                        PasswordVisualTransformation()
+                    } else {
+                        VisualTransformation.None
+                    }
                 )
             ),
             onFieldChange = { _, v ->
@@ -174,16 +187,42 @@ fun SettingsEditItem(
             dismissText = stringResource(R.string.action_cancel),
             errorText = errorText,
             onConfirm = {
-                if (validator == null || validator(text)) {
+                if (validating) return@InputDialog
+                val requestText = text
+                val syncOk = validator == null || validator(requestText)
+                if (!syncOk) {
+                    // Keep the dialog open so the invalid value can never be persisted.
+                    errorText = validationError ?: fallbackError
+                } else if (suspendValidator == null) {
                     showDialog = false
                     errorText = null
-                    onValueChanged(text)
+                    onValueChanged(requestText)
                 } else {
-                    // Keep the dialog open so the invalid value can never be persisted.
-                    errorText = validationError
+                    validating = true
+                    errorText = null
+                    scope.launch {
+                        val ok = runCatching { suspendValidator.invoke(requestText) }
+                            .getOrDefault(false)
+                        validating = false
+                        // A stale result must never overwrite text the user has since changed or
+                        // a dialog the user has already dismissed.
+                        when (SettingsInputGate.decide(showDialog, text, requestText, ok)) {
+                            is InputDecision.Apply -> {
+                                showDialog = false
+                                errorText = null
+                                onValueChanged(requestText)
+                            }
+
+                            InputDecision.Reject -> errorText = validationError ?: fallbackError
+                            InputDecision.Ignore -> Unit
+                        }
+                    }
                 }
             },
-            onDismiss = { showDialog = false }
+            onDismiss = {
+                showDialog = false
+                validating = false
+            }
         )
     }
 }

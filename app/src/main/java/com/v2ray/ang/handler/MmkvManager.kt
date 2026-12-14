@@ -8,18 +8,22 @@ import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.platform.LocalContext
 import com.tencent.mmkv.MMKV
 import com.tencent.mmkv.MMKVHandler
 import com.tencent.mmkv.MMKVLogLevel
 import com.tencent.mmkv.MMKVRecoverStrategic
+import com.v2ray.ang.AppConfig
 import com.v2ray.ang.AppConfig.DEFAULT_SUBSCRIPTION_ID
 import com.v2ray.ang.AppConfig.PREF_IS_BOOTED
 import com.v2ray.ang.AppConfig.PREF_ROUTING_RULESET
 import com.v2ray.ang.AppConfig.TAG
 import com.v2ray.ang.BuildConfig
+import com.v2ray.ang.R
 import com.v2ray.ang.core.MmkvRecoveryDecider
 import com.v2ray.ang.core.MmkvRecoveryPolicy
 import com.v2ray.ang.core.RecoveryNotifier
+import com.v2ray.ang.core.SecureValuePolicy
 import com.v2ray.ang.dto.entities.AssetUrlCache
 import com.v2ray.ang.dto.entities.AssetUrlItem
 import com.v2ray.ang.dto.entities.ProfileItem
@@ -28,12 +32,15 @@ import com.v2ray.ang.dto.entities.ServerAffiliationInfo
 import com.v2ray.ang.dto.entities.SubscriptionCache
 import com.v2ray.ang.dto.entities.SubscriptionItem
 import com.v2ray.ang.dto.entities.WebDavConfig
+import com.v2ray.ang.extension.toastError
 import com.v2ray.ang.util.JsonUtil
 import com.v2ray.ang.util.SecretCipher
 import com.v2ray.ang.util.Utils
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import java.io.File
+import java.util.UUID
 
 internal class ProfileStorageException(message: String) : IllegalStateException(message)
 
@@ -53,6 +60,34 @@ object MmkvManager {
     private const val KEY_SUB_SERVER_PREFIX = "SUB_SERVERS_"
     private const val KEY_SUB_IDS = "SUB_IDS"
     private const val KEY_WEBDAV_CONFIG = "WEBDAV_CONFIG"
+
+    /** Restore journal keys. They live in MAIN, outside the staged namespace. */
+    private const val KEY_RESTORE_ACTIVE = "RESTORE_ACTIVE"
+    private const val KEY_RESTORE_SNAPSHOT = "RESTORE_SNAPSHOT"
+    private const val RESTORE_STAGE_PREFIX = "__restore_stage__"
+    private const val RESTORE_SNAPSHOT_DIR = "mmkv_restore_snapshot"
+    private const val RESTORE_WAIT_MS = 15_000L
+
+    /**
+     * ME-006: setting keys that hold credentials and must be encrypted at rest.
+     *
+     * Only the SOCKS password is a credential; the username stays readable because it is not secret and
+     * the routing/backup code compares it as text. The key name itself is unchanged, so no migration of
+     * the key space is needed.
+     */
+    private val SECURE_SETTING_KEYS = setOf(AppConfig.PREF_SOCKS_PASSWORD)
+
+    /** Verified encrypted copy kept while the live value is being replaced (crash-safe migration). */
+    private const val SECURE_TEMP_SUFFIX = "__enc_tmp__"
+
+    @Volatile
+    private var restoreInProgress = false
+
+    private val restoreThread = ThreadLocal<Boolean>()
+    private var appContext: Context? = null
+
+    /** The application context, for lightweight status helpers that must not touch the native core. */
+    internal fun appContextOrNull(): Context? = appContext
 
     private val recoveryHandler = object : MMKVHandler {
         override fun onMMKVCRCCheckFail(mmapID: String) =
@@ -112,20 +147,189 @@ object MmkvManager {
     }
 
     /**
+     * A restore publishes many MMKV keys. Other processes must not observe a half-published state.
+     *
+     * The restore thread itself is exempt; every other reader waits for the journal marker to clear.
+     * If a previous process died mid-publish, [recoverInterruptedRestore] restores the snapshot during
+     * [initialize], so this wait normally ends quickly.
+     */
+    private fun restoreMarkerSet(): Boolean = try {
+        mainStorage.decodeBool(KEY_RESTORE_ACTIVE, false)
+    } catch (_: Exception) {
+        false
+    }
+
+    private inline fun <T> stableRead(block: () -> T): T {
+        if (restoreThread.get() == true) return block()
+        if (!restoreInProgress && !restoreMarkerSet()) return block()
+
+        val deadline = System.currentTimeMillis() + RESTORE_WAIT_MS
+        while ((restoreInProgress || restoreMarkerSet()) && System.currentTimeMillis() < deadline) {
+            try {
+                Thread.sleep(10)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                break
+            }
+        }
+        return block()
+    }
+
+    private fun writeAllowed(): Boolean =
+        restoreThread.get() == true || !(restoreInProgress || restoreMarkerSet())
+
+    private fun ensureWriteAllowed() {
+        if (!writeAllowed()) {
+            throw ProfileStorageException("Storage restore is in progress")
+        }
+    }
+
+    private fun snapshotDir(): File? =
+        appContext?.filesDir?.resolve(RESTORE_SNAPSHOT_DIR)
+
+    /**
+     * Recovers a restore that was interrupted after the snapshot but before the journal was cleared.
+     * This runs once per process after MMKV itself is initialized.
+     */
+    private fun recoverInterruptedRestore() {
+        try {
+            if (!restoreMarkerSet()) return
+            val path = mainStorage.decodeString(KEY_RESTORE_SNAPSHOT)
+            val dir = path?.let(::File)
+            val restored = if (dir != null && dir.isDirectory) {
+                MMKV.restoreAllFromDirectory(dir.absolutePath) > 0
+            } else {
+                false
+            }
+            if (restored) {
+                mainStorage.encode(KEY_RESTORE_ACTIVE, false)
+                mainStorage.remove(KEY_RESTORE_SNAPSHOT)
+                dir?.deleteRecursively()
+                Log.w(TAG, "MMKV restore journal recovered from the previous process")
+            } else {
+                Log.e(TAG, "MMKV restore journal exists but its snapshot is missing or unreadable")
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to recover an interrupted MMKV restore", e)
+        }
+    }
+
+    /**
      * Writes a confidential payload (profile, raw config, subscription, WebDAV credentials) encrypted with
      * the Keystore-backed [SecretCipher] key.
      */
-    private fun encodeSecure(storage: MMKV, key: String, value: String): Boolean =
-        storage.encode(key, SecretCipher.encrypt(value))
+    private fun encodeSecure(storage: MMKV, key: String, value: String): Boolean {
+        val encrypted = try {
+            SecretCipher.encrypt(value)
+        } catch (e: SecretCipher.SecretCipherException) {
+            // ME-006: a Keystore failure must abort the write, never persist the plaintext.
+            throw ProfileStorageException("Failed to encrypt a confidential payload")
+        }
+        return storage.encode(key, encrypted)
+    }
 
     /**
      * Reads a payload written by [encodeSecure].
      *
      * Values stored by older builds are plaintext and are returned unchanged, so the migration is lazy and
-     * never destroys existing data.
+     * never destroys existing data. Ciphertext that cannot be decrypted returns `null` (never the raw
+     * bytes), so damaged ciphertext is never mistaken for a plaintext credential.
      */
-    private fun decodeSecure(storage: MMKV, key: String): String? =
-        storage.decodeString(key)?.let { SecretCipher.decryptOrSelf(it) }
+    private fun decodeSecure(storage: MMKV, key: String): String? = stableRead {
+        storage.decodeString(key)?.let { SecretCipher.decryptOrNull(it) }
+    }
+
+    /**
+     * Reads a secure setting key (ME-006).
+     *
+     * - legacy plaintext is returned as-is and migrated in the background,
+     * - ciphertext is decrypted or dropped (`null`); corrupt ciphertext is never returned as text,
+     * - if the live ciphertext is unreadable but the verified migration copy is intact, the copy is promoted.
+     */
+    private fun readSecureSetting(key: String): String? {
+        val raw = settingsStorage.decodeString(key) ?: return null
+        if (raw.isEmpty() || !SecureValuePolicy.isCiphertext(raw)) {
+            if (SecureValuePolicy.isLegacyPlaintext(raw) && writeAllowed()) {
+                migrateSecureSetting(key, raw)
+            }
+            return raw
+        }
+        val decrypted = SecretCipher.decryptOrNull(raw)
+        if (decrypted != null) return decrypted
+
+        val tempKey = key + SECURE_TEMP_SUFFIX
+        val tempValue = settingsStorage.decodeString(tempKey)?.let { SecretCipher.decryptOrNull(it) }
+        if (tempValue != null) {
+            if (settingsStorage.encode(key, settingsStorage.decodeString(tempKey))) {
+                settingsStorage.remove(tempKey)
+                Log.w(TAG, "Recovered a secure setting from its verified migration copy")
+            }
+            return tempValue
+        }
+        Log.e(TAG, "Secure setting is unreadable; the value was dropped instead of being treated as plaintext")
+        return null
+    }
+
+    /**
+     * Repeatable plaintext → ciphertext migration.
+     *
+     * The encrypted value is first written to a temporary key and read back. Only after that copy is
+     * verified is the live key overwritten, so a failing Keystore can never delete the only usable value.
+     */
+    private fun migrateSecureSetting(key: String, plaintext: String) {
+        val tempKey = key + SECURE_TEMP_SUFFIX
+        try {
+            val encrypted = SecretCipher.encrypt(plaintext)
+            if (!settingsStorage.encode(tempKey, encrypted)) return
+            if (settingsStorage.decodeString(tempKey)?.let { SecretCipher.decryptOrNull(it) } != plaintext) {
+                settingsStorage.remove(tempKey)
+                Log.w(TAG, "Secure setting migration could not verify its temporary copy")
+                return
+            }
+            if (!settingsStorage.encode(key, encrypted)) return
+            if (settingsStorage.decodeString(key)?.let { SecretCipher.decryptOrNull(it) } != plaintext) {
+                Log.e(TAG, "Secure setting migration could not verify the live value; keeping the copy")
+                return
+            }
+            settingsStorage.remove(tempKey)
+            Log.i(TAG, "Migrated a secure setting to ciphertext")
+        } catch (e: Exception) {
+            Log.w(TAG, "Secure setting migration failed; the existing value was left untouched", e)
+            runCatching { settingsStorage.remove(tempKey) }
+        }
+    }
+
+    /** Runs at startup: completes an interrupted migration and repairs a live value from its copy. */
+    private fun repairSecureSettings() {
+        SECURE_SETTING_KEYS.forEach { key ->
+            val raw = settingsStorage.decodeString(key) ?: return@forEach
+            if (raw.isEmpty()) return@forEach
+            if (!SecureValuePolicy.isCiphertext(raw)) {
+                migrateSecureSetting(key, raw)
+                return@forEach
+            }
+            if (SecretCipher.decryptOrNull(raw) != null) return@forEach
+            val tempKey = key + SECURE_TEMP_SUFFIX
+            val tempRaw = settingsStorage.decodeString(tempKey) ?: return@forEach
+            if (SecretCipher.decryptOrNull(tempRaw) == null) return@forEach
+            if (settingsStorage.encode(key, tempRaw)) {
+                settingsStorage.remove(tempKey)
+                Log.w(TAG, "Repaired a secure setting from its verified migration copy")
+            }
+        }
+    }
+
+    /** Encodes one staged settings value, encrypting credential keys (ME-006 backup portability). */
+    private fun encodeSettingForStage(stageKey: String, key: String, value: String): Boolean {
+        if (key !in SECURE_SETTING_KEYS || value.isEmpty()) {
+            return settingsStorage.encode(stageKey, value)
+        }
+        return try {
+            settingsStorage.encode(stageKey, SecretCipher.encrypt(value))
+        } catch (e: SecretCipher.SecretCipherException) {
+            false
+        }
+    }
 
     private fun persistServerList(serverList: List<String>, subscriptionId: String): Boolean {
         return mainStorage.encode(serverListKey(subscriptionId), JsonUtil.toJson(serverList))
@@ -162,6 +366,7 @@ object MmkvManager {
      * Initializes MMKV with best-effort recovery so a damaged store is not silently discarded.
      */
     fun initialize(context: Context) {
+        appContext = context.applicationContext
         val logLevel = if (BuildConfig.DEBUG) {
             MMKVLogLevel.LevelDebug
         } else {
@@ -174,6 +379,9 @@ object MmkvManager {
             logLevel,
             recoveryHandler
         )
+        recoverInterruptedRestore()
+        runCatching { repairSecureSettings() }
+            .onFailure { Log.w(TAG, "Secure setting repair was skipped", it) }
     }
 
     /**
@@ -212,7 +420,245 @@ object MmkvManager {
         }
     }
 
-    //region Server
+    /**
+     * Creates a restore writer whose stages are invisible until [BackupRestoreWriter.publish].
+     *
+     * Staging keys are namespaced with a random token, so they can never collide with a profile GUID or
+     * a live storage key. The live snapshot is taken only at publish time, after every stage write has
+     * succeeded.
+     */
+    internal fun beginRestoreWriter(): BackupRestoreWriter {
+        check(appContext != null) { "MmkvManager is not initialized" }
+        return object : BackupRestoreWriter {
+        private val token = UUID.randomUUID().toString().replace("-", "")
+        private val stagePrefix = "$RESTORE_STAGE_PREFIX${token}__"
+        private var finished = false
+
+        override fun stageProfiles(profiles: List<BackupProfile>): Boolean {
+            for (profile in profiles) {
+                if (!encodeSecure(profileFullStorage, stagePrefix + profile.guid, JsonUtil.toJson(profile.item))) {
+                    return false
+                }
+                profile.raw?.let { raw ->
+                    if (!encodeSecure(serverRawStorage, stagePrefix + profile.guid, raw)) return false
+                }
+            }
+            return true
+        }
+
+        override fun stageGroups(groups: List<BackupGroup>): Boolean {
+            for (group in groups) {
+                if (!mainStorage.encode(
+                        stagePrefix + serverListKey(group.id),
+                        JsonUtil.toJson(group.guids)
+                    )
+                ) return false
+            }
+            return true
+        }
+
+        override fun stageSubscriptions(subscriptions: List<BackupSubscription>): Boolean {
+            for (subscription in subscriptions) {
+                if (!encodeSecure(
+                        subStorage,
+                        stagePrefix + subscription.guid,
+                        JsonUtil.toJson(subscription.item)
+                    )
+                ) return false
+            }
+            return mainStorage.encode(
+                stagePrefix + KEY_SUB_IDS,
+                JsonUtil.toJson(subscriptions.map { it.guid })
+            )
+        }
+
+        override fun stageAssets(assets: List<BackupAsset>): Boolean {
+            if (!stageAllValues(assetStorage, stagePrefix)) return false
+            for (asset in assets) {
+                if (!assetStorage.encode(stagePrefix + asset.id, JsonUtil.toJson(asset.item))) return false
+            }
+            return true
+        }
+
+        override fun stageRoutingRulesets(rulesets: List<RulesetItem>): Boolean =
+            settingsStorage.encode(
+                stagePrefix + PREF_ROUTING_RULESET,
+                if (rulesets.isEmpty()) "" else JsonUtil.toJson(rulesets)
+            )
+
+        override fun stageWebDav(config: WebDavConfig?): Boolean {
+            if (config != null) {
+                return encodeSecure(
+                    mainStorage,
+                    stagePrefix + KEY_WEBDAV_CONFIG,
+                    JsonUtil.toJson(config)
+                )
+            }
+            val existing = mainStorage.decodeString(KEY_WEBDAV_CONFIG)
+            return existing == null || mainStorage.encode(stagePrefix + KEY_WEBDAV_CONFIG, existing)
+        }
+
+        override fun stageSettings(settings: BackupSettings, selectedServer: String?): Boolean {
+            // Preserve every device-local setting that the envelope does not carry.
+            if (!stageAllValues(settingsStorage, stagePrefix)) return false
+
+            settings.strings.forEach { (key, value) ->
+                if (!encodeSettingForStage(stagePrefix + key, key, value)) return false
+            }
+            settings.booleans.forEach { (key, value) ->
+                if (!settingsStorage.encode(stagePrefix + key, value)) return false
+            }
+            settings.stringSets.forEach { (key, value) ->
+                if (!settingsStorage.encode(stagePrefix + key, value.toMutableSet())) return false
+            }
+            settings.selectedGroup?.takeIf { it.isNotEmpty() }?.let { group ->
+                if (!settingsStorage.encode(stagePrefix + AppConfig.CACHE_SUBSCRIPTION_ID, group)) return false
+            }
+            // LO-002: only write the boot setting when the backup actually carries a value; an absent
+            // field in a legacy envelope must not silently disable auto-start on the target.
+            com.v2ray.ang.core.BackupSettingsPolicy.startOnBootToWrite(settings.startOnBoot)?.let { startOnBoot ->
+                if (!settingsStorage.encode(stagePrefix + PREF_IS_BOOTED, startOnBoot)) return false
+            }
+            selectedServer?.takeIf { it.isNotEmpty() }?.let { guid ->
+                if (!mainStorage.encode(stagePrefix + KEY_SELECTED_SERVER, guid)) return false
+            }
+            return true
+        }
+
+        override fun publish(): Boolean {
+            if (finished) return false
+            val snapshot = snapshotDir() ?: return false
+            restoreThread.set(true)
+            restoreInProgress = true
+            try {
+                snapshot.deleteRecursively()
+                if (!snapshot.mkdirs() && !snapshot.isDirectory) return false
+                if (MMKV.backupAllToDirectory(snapshot.absolutePath) < 0 ||
+                    snapshot.listFiles().isNullOrEmpty()
+                ) {
+                    return false
+                }
+                if (!mainStorage.encode(KEY_RESTORE_SNAPSHOT, snapshot.absolutePath) ||
+                    !mainStorage.encode(KEY_RESTORE_ACTIVE, true)
+                ) {
+                    return false
+                }
+
+                clearLiveValues()
+                val copied = copyPrefixed(profileFullStorage) &&
+                        copyPrefixed(serverRawStorage) &&
+                        copyPrefixed(subStorage) &&
+                        copyPrefixed(assetStorage) &&
+                        copyPrefixed(settingsStorage) &&
+                        copyPrefixed(mainStorage)
+                if (!copied) {
+                    restoreSnapshot(snapshot)
+                    return false
+                }
+
+                mainStorage.encode(KEY_RESTORE_ACTIVE, false)
+                mainStorage.remove(KEY_RESTORE_SNAPSHOT)
+                clearStaged()
+                snapshot.deleteRecursively()
+                finished = true
+                return true
+            } catch (e: Exception) {
+                Log.e(TAG, "MMKV restore publish failed", e)
+                restoreSnapshot(snapshot)
+                return false
+            } finally {
+                restoreInProgress = false
+                restoreThread.remove()
+            }
+        }
+
+        override fun discard() {
+            if (finished) return
+            finished = true
+            clearStaged()
+        }
+
+        private fun stageAllValues(storage: MMKV, prefix: String): Boolean {
+            val values = storage.getAll() ?: return false
+            for ((key, value) in values) {
+                if (!encodeTyped(storage, prefix + key, value)) return false
+            }
+            return true
+        }
+
+        private fun copyPrefixed(storage: MMKV): Boolean {
+            val values = storage.getAll() ?: return false
+            for ((key, value) in values) {
+                if (!key.startsWith(stagePrefix)) continue
+                if (!encodeTyped(storage, key.removePrefix(stagePrefix), value)) return false
+            }
+            return true
+        }
+
+        private fun encodeTyped(storage: MMKV, key: String, value: Any?): Boolean = when (value) {
+            is String -> storage.encode(key, value)
+            is Boolean -> storage.encode(key, value)
+            is Int -> storage.encode(key, value)
+            is Long -> storage.encode(key, value)
+            is Float -> storage.encode(key, value)
+            is Double -> storage.encode(key, value)
+            is Set<*> -> storage.encode(key, value.filterIsInstance<String>().toMutableSet())
+            else -> false
+        }
+
+        private fun clearLiveValues() {
+            clearLiveKeys(profileFullStorage)
+            clearLiveKeys(serverRawStorage)
+            clearLiveKeys(subStorage)
+            clearLiveKeys(assetStorage)
+            clearLiveKeys(settingsStorage)
+
+            mainStorage.allKeys().orEmpty()
+                .filter { key ->
+                    !key.startsWith(stagePrefix) &&
+                            (key.startsWith(KEY_SUB_SERVER_PREFIX) ||
+                                    key == KEY_SELECTED_SERVER ||
+                                    key == KEY_SUB_IDS ||
+                                    key == KEY_WEBDAV_CONFIG)
+                }
+                .forEach { mainStorage.remove(it) }
+        }
+
+        private fun clearLiveKeys(storage: MMKV) {
+            storage.allKeys().orEmpty()
+                .filter { !it.startsWith(stagePrefix) }
+                .forEach { storage.remove(it) }
+        }
+
+        private fun clearStaged() {
+            clearStagedKeys(profileFullStorage)
+            clearStagedKeys(serverRawStorage)
+            clearStagedKeys(subStorage)
+            clearStagedKeys(assetStorage)
+            clearStagedKeys(settingsStorage)
+            clearStagedKeys(mainStorage)
+        }
+
+        private fun clearStagedKeys(storage: MMKV) {
+            storage.allKeys().orEmpty()
+                .filter { it.startsWith(stagePrefix) }
+                .forEach { storage.remove(it) }
+        }
+
+        private fun restoreSnapshot(snapshot: File) {
+            try {
+                val restored = MMKV.restoreAllFromDirectory(snapshot.absolutePath)
+                if (restored > 0) {
+                    mainStorage.encode(KEY_RESTORE_ACTIVE, false)
+                    mainStorage.remove(KEY_RESTORE_SNAPSHOT)
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "MMKV restore rollback failed", e)
+            }
+        }
+        }
+    }
+
 
     /**
      * Reads the legacy server list from KEY_ANG_CONFIGS for migration.
@@ -230,8 +676,8 @@ object MmkvManager {
      *
      * @return The selected server GUID.
      */
-    fun getSelectServer(): String? {
-        return mainStorage.decodeString(KEY_SELECTED_SERVER)
+    fun getSelectServer(): String? = stableRead {
+        mainStorage.decodeString(KEY_SELECTED_SERVER)
     }
 
     /**
@@ -240,6 +686,7 @@ object MmkvManager {
      * @param guid The server GUID.
      */
     fun setSelectServer(guid: String) {
+        ensureWriteAllowed()
         withProfileIndexLock {
             mainStorage.encode(KEY_SELECTED_SERVER, guid)
         }
@@ -253,6 +700,7 @@ object MmkvManager {
      * @param subscriptionId The subscription ID.
      */
     fun encodeServerList(serverList: MutableList<String>, subscriptionId: String) {
+        ensureWriteAllowed()
         withProfileIndexLock {
             persistServerList(serverList, subscriptionId)
         }
@@ -267,9 +715,9 @@ object MmkvManager {
      * @param subscriptionId The subscription ID.
      * @return The list of server GUIDs.
      */
-    fun decodeServerList(subscriptionId: String): MutableList<String> {
+    fun decodeServerList(subscriptionId: String): MutableList<String> = stableRead {
         val json = mainStorage.decodeString(serverListKey(subscriptionId))
-        return if (json.isNullOrBlank()) {
+        if (json.isNullOrBlank()) {
             mutableListOf()
         } else {
             JsonUtil.fromJsonSafe(json, Array<String>::class.java)?.toMutableList() ?: mutableListOf()
@@ -326,6 +774,7 @@ object MmkvManager {
      * @return The server GUID.
      */
     fun encodeServerConfig(guid: String, config: ProfileItem): String {
+        ensureWriteAllowed()
         val key = guid.ifBlank { Utils.getUuid() }
         withProfileIndexLock {
             requireStorageWrite(
@@ -356,6 +805,65 @@ object MmkvManager {
     }
 
     /**
+     * ME-003: saves a CUSTOM profile's metadata and raw JSON as one logical operation.
+     *
+     * Raw is written first, then metadata, then the group index. Any failure (including a Keystore
+     * encryption failure) rolls the payloads and index back to their previous values, so a partial
+     * record is never published and the UI can report an honest failure.
+     *
+     * @throws ProfileStorageException when the save could not be completed.
+     */
+    fun saveCustomServerConfig(guid: String, config: ProfileItem, raw: String): String {
+        ensureWriteAllowed()
+        val key = guid.ifBlank { Utils.getUuid() }
+        withProfileIndexLock {
+            val subId = getSubscriptionId(config.subscriptionId)
+            val oldList = decodeServerList(subId).toList()
+            val oldSelected = getSelectServer()
+            val json = JsonUtil.toJson(config)
+            val transaction = ProfileWriteTransaction(
+                readProfile = { decodeSecure(profileFullStorage, it) },
+                readRaw = { decodeSecure(serverRawStorage, it) },
+                writeProfile = { k, v -> encodeSecure(profileFullStorage, k, v) },
+                writeRaw = { k, v -> encodeSecure(serverRawStorage, k, v) },
+                removeProfile = { k -> profileFullStorage.remove(k) },
+                removeRaw = { k -> serverRawStorage.remove(k) },
+            )
+            transaction.execute(
+                key = key,
+                profileJson = json,
+                raw = raw,
+                publishIndex = {
+                    val serverList = decodeServerList(subId)
+                    if (serverList.contains(key)) {
+                        true
+                    } else {
+                        serverList.add(0, key)
+                        if (!persistServerList(serverList, subId)) {
+                            false
+                        } else {
+                            getSelectServer().isNullOrBlank().let { needsSelection ->
+                                !needsSelection || mainStorage.encode(KEY_SELECTED_SERVER, key)
+                            }
+                        }
+                    }
+                },
+                rollbackIndex = {
+                    runCatching { persistServerList(oldList, subId) }
+                    runCatching {
+                        if (oldSelected != null) {
+                            mainStorage.encode(KEY_SELECTED_SERVER, oldSelected)
+                        } else {
+                            mainStorage.remove(KEY_SELECTED_SERVER)
+                        }
+                    }
+                },
+            )
+        }
+        return key
+    }
+
+    /**
      * Saves a profile batch before publishing its group index and removing replaced payloads.
      *
      * @param profiles Generated GUIDs and parsed profiles, in insertion order.
@@ -370,6 +878,7 @@ object MmkvManager {
         append: Boolean,
     ) {
         if (profiles.isEmpty()) return
+        ensureWriteAllowed()
 
         withProfileIndexLock {
             val replacedServers = if (append) {
@@ -451,6 +960,7 @@ object MmkvManager {
         if (guid.isBlank()) {
             return
         }
+        ensureWriteAllowed()
 
         withProfileIndexLock {
             // Get config to determine which subscription to update
@@ -475,6 +985,7 @@ object MmkvManager {
      * @param subscriptionId The subscription ID.
      */
     fun removeServerViaSubid(subscriptionId: String?) {
+        ensureWriteAllowed()
         withProfileIndexLock {
             val subId = getSubscriptionId(subscriptionId)
             val serverList = decodeServerList(subId).toList()
@@ -497,6 +1008,7 @@ object MmkvManager {
      */
     fun removeServers(guids: List<String>, subscriptionId: String) {
         if (guids.isEmpty()) return
+        ensureWriteAllowed()
         withProfileIndexLock {
             val subId = getSubscriptionId(subscriptionId)
             val serverList = decodeServerList(subId)
@@ -518,15 +1030,14 @@ object MmkvManager {
      * @param guid The server GUID.
      * @return The server affiliation information.
      */
-    fun decodeServerAffiliationInfo(guid: String): ServerAffiliationInfo? {
+    fun decodeServerAffiliationInfo(guid: String): ServerAffiliationInfo? = stableRead {
         if (guid.isBlank()) {
-            return null
+            null
+        } else {
+            val json = serverAffStorage.decodeString(guid)
+            if (json.isNullOrBlank()) null
+            else JsonUtil.fromJsonSafe(json, ServerAffiliationInfo::class.java)
         }
-        val json = serverAffStorage.decodeString(guid)
-        if (json.isNullOrBlank()) {
-            return null
-        }
-        return JsonUtil.fromJsonSafe(json, ServerAffiliationInfo::class.java)
     }
 
     /**
@@ -618,6 +1129,7 @@ object MmkvManager {
      * @param config The raw server configuration.
      */
     fun encodeServerRaw(guid: String, config: String) {
+        ensureWriteAllowed()
         encodeSecure(serverRawStorage, guid, config)
     }
 
@@ -743,6 +1255,7 @@ object MmkvManager {
      * @param subItem The subscription item.
      */
     fun encodeSubscription(guid: String, subItem: SubscriptionItem) {
+        ensureWriteAllowed()
         val key = guid.ifBlank { Utils.getUuid() }
         encodeSecure(subStorage, key, JsonUtil.toJson(subItem))
 
@@ -778,9 +1291,9 @@ object MmkvManager {
      *
      * @return The list of subscription IDs.
      */
-    fun decodeSubsList(): MutableList<String> {
+    fun decodeSubsList(): MutableList<String> = stableRead {
         val json = mainStorage.decodeString(KEY_SUB_IDS)
-        return if (json.isNullOrBlank()) {
+        if (json.isNullOrBlank()) {
             mutableListOf()
         } else {
             JsonUtil.fromJsonSafe(json, Array<String>::class.java)?.toMutableList() ?: mutableListOf()
@@ -824,6 +1337,7 @@ object MmkvManager {
      * @param assetItem The asset item.
      */
     fun encodeAsset(assetid: String, assetItem: AssetUrlItem) {
+        ensureWriteAllowed()
         val key = assetid.ifBlank { Utils.getUuid() }
         assetStorage.encode(key, JsonUtil.toJson(assetItem))
     }
@@ -834,9 +1348,9 @@ object MmkvManager {
      * @param assetid The asset ID.
      * @return The asset item.
      */
-    fun decodeAsset(assetid: String): AssetUrlItem? {
-        val json = assetStorage.decodeString(assetid) ?: return null
-        return JsonUtil.fromJsonSafe(json, AssetUrlItem::class.java)
+    fun decodeAsset(assetid: String): AssetUrlItem? = stableRead {
+        val json = assetStorage.decodeString(assetid)
+        if (json.isNullOrBlank()) null else JsonUtil.fromJsonSafe(json, AssetUrlItem::class.java)
     }
 
     //endregion
@@ -848,10 +1362,10 @@ object MmkvManager {
      *
      * @return The list of routing rulesets.
      */
-    fun decodeRoutingRulesets(): MutableList<RulesetItem>? {
+    fun decodeRoutingRulesets(): MutableList<RulesetItem>? = stableRead {
         val ruleset = settingsStorage.decodeString(PREF_ROUTING_RULESET)
-        if (ruleset.isNullOrEmpty()) return null
-        return JsonUtil.fromJsonSafe(ruleset, Array<RulesetItem>::class.java)?.toMutableList() ?: mutableListOf()
+        if (ruleset.isNullOrEmpty()) null
+        else JsonUtil.fromJsonSafe(ruleset, Array<RulesetItem>::class.java)?.toMutableList() ?: mutableListOf()
     }
 
     /**
@@ -859,11 +1373,12 @@ object MmkvManager {
      *
      * @param rulesetList The list of routing rulesets.
      */
-    fun encodeRoutingRulesets(rulesetList: MutableList<RulesetItem>?) {
-        if (rulesetList.isNullOrEmpty())
+    fun encodeRoutingRulesets(rulesetList: MutableList<RulesetItem>?): Boolean {
+        return if (rulesetList.isNullOrEmpty()) {
             encodeSettings(PREF_ROUTING_RULESET, "")
-        else
+        } else {
             encodeSettings(PREF_ROUTING_RULESET, JsonUtil.toJson(rulesetList))
+        }
     }
 
     //endregion
@@ -877,7 +1392,28 @@ object MmkvManager {
      * @return Whether the encoding was successful.
      */
     fun encodeSettings(key: String, value: String?): Boolean {
-        return settingsStorage.encode(key, value)
+        if (!writeAllowed()) return false
+        if (key !in SECURE_SETTING_KEYS) {
+            return settingsStorage.encode(key, value)
+        }
+        if (value.isNullOrEmpty()) {
+            return settingsStorage.encode(key, value)
+        }
+        val previous = settingsStorage.decodeString(key)
+        val encrypted = try {
+            SecretCipher.encrypt(value)
+        } catch (e: SecretCipher.SecretCipherException) {
+            Log.e(TAG, "Refusing to store a credential setting in plaintext")
+            return false
+        }
+        if (!settingsStorage.encode(key, encrypted)) return false
+        if (settingsStorage.decodeString(key)?.let { SecretCipher.decryptOrNull(it) } == value) return true
+        // Keep the previous healthy value if the read-back could not be verified.
+        runCatching {
+            if (previous.isNullOrEmpty()) settingsStorage.remove(key) else settingsStorage.encode(key, previous)
+        }
+        Log.e(TAG, "The secure setting could not be verified; the previous value was kept")
+        return false
     }
 
     /**
@@ -888,6 +1424,7 @@ object MmkvManager {
      * @return Whether the encoding was successful.
      */
     fun encodeSettings(key: String, value: Int): Boolean {
+        if (!writeAllowed()) return false
         return settingsStorage.encode(key, value)
     }
 
@@ -899,6 +1436,7 @@ object MmkvManager {
      * @return Whether the encoding was successful.
      */
     fun encodeSettings(key: String, value: Long): Boolean {
+        if (!writeAllowed()) return false
         return settingsStorage.encode(key, value)
     }
 
@@ -910,6 +1448,7 @@ object MmkvManager {
      * @return Whether the encoding was successful.
      */
     fun encodeSettings(key: String, value: Float): Boolean {
+        if (!writeAllowed()) return false
         return settingsStorage.encode(key, value)
     }
 
@@ -921,6 +1460,7 @@ object MmkvManager {
      * @return Whether the encoding was successful.
      */
     fun encodeSettings(key: String, value: Boolean): Boolean {
+        if (!writeAllowed()) return false
         return settingsStorage.encode(key, value)
     }
 
@@ -932,6 +1472,7 @@ object MmkvManager {
      * @return Whether the encoding was successful.
      */
     fun encodeSettings(key: String, value: MutableSet<String>): Boolean {
+        if (!writeAllowed()) return false
         return settingsStorage.encode(key, value)
     }
 
@@ -941,8 +1482,8 @@ object MmkvManager {
      * @param key The settings key.
      * @return The settings value.
      */
-    fun decodeSettingsString(key: String): String? {
-        return settingsStorage.decodeString(key)
+    fun decodeSettingsString(key: String): String? = stableRead {
+        if (key in SECURE_SETTING_KEYS) readSecureSetting(key) else settingsStorage.decodeString(key)
     }
 
     /**
@@ -952,8 +1493,12 @@ object MmkvManager {
      * @param defaultValue The default value.
      * @return The settings value.
      */
-    fun decodeSettingsString(key: String, defaultValue: String?): String? {
-        return settingsStorage.decodeString(key, defaultValue)
+    fun decodeSettingsString(key: String, defaultValue: String?): String? = stableRead {
+        if (key in SECURE_SETTING_KEYS) {
+            readSecureSetting(key) ?: defaultValue
+        } else {
+            settingsStorage.decodeString(key, defaultValue)
+        }
     }
 
     /**
@@ -963,8 +1508,8 @@ object MmkvManager {
      * @param defaultValue The default value.
      * @return The settings value.
      */
-    fun decodeSettingsInt(key: String, defaultValue: Int): Int {
-        return settingsStorage.decodeInt(key, defaultValue)
+    fun decodeSettingsInt(key: String, defaultValue: Int): Int = stableRead {
+        settingsStorage.decodeInt(key, defaultValue)
     }
 
     /**
@@ -974,8 +1519,8 @@ object MmkvManager {
      * @param defaultValue The default value.
      * @return The settings value.
      */
-    fun decodeSettingsLong(key: String, defaultValue: Long): Long {
-        return settingsStorage.decodeLong(key, defaultValue)
+    fun decodeSettingsLong(key: String, defaultValue: Long): Long = stableRead {
+        settingsStorage.decodeLong(key, defaultValue)
     }
 
     /**
@@ -985,8 +1530,8 @@ object MmkvManager {
      * @param defaultValue The default value.
      * @return The settings value.
      */
-    fun decodeSettingsFloat(key: String, defaultValue: Float): Float {
-        return settingsStorage.decodeFloat(key, defaultValue)
+    fun decodeSettingsFloat(key: String, defaultValue: Float): Float = stableRead {
+        settingsStorage.decodeFloat(key, defaultValue)
     }
 
     /**
@@ -995,8 +1540,18 @@ object MmkvManager {
      * @param key The settings key.
      * @return The settings value.
      */
-    fun decodeSettingsBool(key: String): Boolean {
-        return settingsStorage.decodeBool(key, false)
+    fun decodeSettingsBool(key: String): Boolean = stableRead {
+        settingsStorage.decodeBool(key, false)
+    }
+
+    /**
+     * ME-002: distinguishes "key absent" from an explicit `false`.
+     *
+     * [decodeSettingsBool] cannot do that (its default is `false`), which is exactly why the UI and the
+     * runtime disagreed on `PREF_SOCKS_ENABLE_UDP` for a fresh install.
+     */
+    fun decodeSettingsBoolOrNull(key: String): Boolean? = stableRead {
+        if (!settingsStorage.containsKey(key)) null else settingsStorage.decodeBool(key, false)
     }
 
     /**
@@ -1006,8 +1561,8 @@ object MmkvManager {
      * @param defaultValue The default value.
      * @return The settings value.
      */
-    fun decodeSettingsBool(key: String, defaultValue: Boolean): Boolean {
-        return settingsStorage.decodeBool(key, defaultValue)
+    fun decodeSettingsBool(key: String, defaultValue: Boolean): Boolean = stableRead {
+        settingsStorage.decodeBool(key, defaultValue)
     }
 
     /**
@@ -1016,8 +1571,8 @@ object MmkvManager {
      * @param key The settings key.
      * @return The settings value.
      */
-    fun decodeSettingsStringSet(key: String): MutableSet<String>? {
-        return settingsStorage.decodeStringSet(key)
+    fun decodeSettingsStringSet(key: String): MutableSet<String>? = stableRead {
+        settingsStorage.decodeStringSet(key)
     }
 
 
@@ -1047,6 +1602,7 @@ object MmkvManager {
      * Encodes the WebDAV config as JSON into storage.
      */
     fun encodeWebDavConfig(config: WebDavConfig): Boolean {
+        if (!writeAllowed()) return false
         return encodeSecure(mainStorage, KEY_WEBDAV_CONFIG, JsonUtil.toJson(config))
     }
 
@@ -1070,6 +1626,7 @@ object MmkvManager {
         key: String,
         default: String = ""
     ): MutableState<String> {
+        val context = LocalContext.current
         val state = remember(key) {
             mutableStateOf(decodeSettingsString(key, default) ?: default)
         }
@@ -1079,8 +1636,14 @@ object MmkvManager {
                 .drop(1)
                 .distinctUntilChanged()
                 .collectLatest { value ->
-                    encodeSettings(key, value)
-                    SettingsChangeManager.notifySettingChanged(key)
+                    // ME-006: a secure value that could not be encrypted is not "saved". Revert the
+                    // row and tell the user instead of showing the new value as persisted.
+                    if (encodeSettings(key, value)) {
+                        SettingsChangeManager.notifySettingChanged(key)
+                    } else {
+                        state.value = decodeSettingsString(key, default) ?: default
+                        context.toastError(R.string.toast_failure)
+                    }
                 }
         }
         return state

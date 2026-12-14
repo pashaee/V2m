@@ -30,7 +30,17 @@ internal object AdaptiveTuningCoordinator {
         val value: String,
         val appliedAt: Long,
         val generation: Long,
+        /**
+         * The network the probe was applied on. A result that arrives after the scope moved (handover, new session)
+         * must not be booked against the new network; an empty key keeps the historical behaviour for callers that
+         * do not have one.
+         */
+        val networkKey: String = "",
     )
+
+    /** True when [pending] may still be resolved on [networkKey] (same scope). */
+    fun isResultCurrent(pending: Pending, networkKey: String): Boolean =
+        pending.networkKey.isEmpty() || pending.networkKey == networkKey
 
     sealed interface Step {
         /** Nothing to do this tick. */
@@ -71,6 +81,7 @@ internal object AdaptiveTuningCoordinator {
         gate: TuningApplyGate.State,
         capabilityOk: (String) -> Boolean,
         stopping: Boolean,
+        currentValue: (TuningPolicy.Param) -> String? = { null },
     ): Step {
         // 1. A probe already in flight is observed, not replaced.
         if (pending != null) {
@@ -95,6 +106,7 @@ internal object AdaptiveTuningCoordinator {
             now = now,
             environment = environment,
             verdict = capabilityOk,
+            currentValue = currentValue,
         ) ?: return Step.Idle
 
         val request = TuningApplyGate.Request(

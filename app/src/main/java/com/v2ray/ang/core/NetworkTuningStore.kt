@@ -188,8 +188,13 @@ internal object NetworkTuningStore {
         TuningPolicy.effectiveValues(load(networkKey), mode)
 
     /** The next single probe for [networkKey], or `null` when the engine is done / not allowed to probe. */
-    fun nextProbe(networkKey: String, mode: TuningPolicy.Mode, now: Long): Pair<TuningPolicy.Param, String>? =
-        TuningPolicy.nextProbe(load(networkKey), mode, now, ::capabilityVerdict)
+    fun nextProbe(
+        networkKey: String,
+        mode: TuningPolicy.Mode,
+        now: Long,
+        currentValue: (TuningPolicy.Param) -> String? = { null },
+    ): Pair<TuningPolicy.Param, String>? =
+        TuningPolicy.nextProbe(load(networkKey), mode, now, ::capabilityVerdict, currentValue = currentValue)
 
     /** Records a successful probe and persists the record. */
     fun recordSuccess(networkKey: String, param: TuningPolicy.Param, value: String, now: Long): TuningPolicy.Record {

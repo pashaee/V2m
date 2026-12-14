@@ -77,15 +77,17 @@ class PerAppProxyViewModel(application: Application) : BaseViewModel(application
     // Per‑app proxy switch
     fun setPerAppProxyEnabled(enabled: Boolean) {
         if (_perAppProxyEnabled.value != enabled) {
+            if (!MmkvManager.encodeSettings(AppConfig.PREF_PER_APP_PROXY, enabled)) return
             _perAppProxyEnabled.value = enabled
-            MmkvManager.encodeSettings(AppConfig.PREF_PER_APP_PROXY, enabled)
+            SettingsChangeManager.makeRestartService()
         }
     }
 
     fun setBypassAppsEnabled(enabled: Boolean) {
         if (_bypassApps.value != enabled) {
+            if (!MmkvManager.encodeSettings(AppConfig.PREF_BYPASS_APPS, enabled)) return
             _bypassApps.value = enabled
-            MmkvManager.encodeSettings(AppConfig.PREF_BYPASS_APPS, enabled)
+            SettingsChangeManager.makeRestartService()
         }
     }
 

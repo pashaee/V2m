@@ -10,6 +10,7 @@ import com.v2ray.ang.root.RootProxyManager.TUN
 import com.v2ray.ang.root.RootProxyManager.teardown
 import com.v2ray.ang.util.LogUtil
 import com.v2ray.ang.util.PackageUidResolver
+import com.v2ray.ang.util.SecureFilePolicy
 import com.v2ray.ang.util.Utils
 import java.io.File
 
@@ -87,6 +88,10 @@ object RootProxyManager {
 
     private fun teardown(context: Context) {
         RootShell.runScript(context, "teardown_rules.sh", buildTeardown(context))
+        // ME-011: the generated YAML holds SOCKS credentials; it must not outlive the tunnel.
+        SecureFilePolicy.deleteQuietly(
+            File(File(context.filesDir, AppConfig.ROOT_RUNTIME_DIR), "tun2socks.yml")
+        )
     }
 
     // --------------------------------------------------------------- TUN2SOCKS
@@ -131,6 +136,23 @@ object RootProxyManager {
             emptyList()
         }
 
+        // ME-011: the credential-bearing YAML is built as data in the app's private directory, not
+        // interpolated into the privileged script. The script only receives the quoted path, so a
+        // quote/newline in a credential can never change the shell command.
+        val hevConfig = try {
+            buildHevConfig(socksUsername = socksUsername, socksPassword = socksPassword, socksPort = port, ipv6 = ipv6)
+        } catch (e: Exception) {
+            LogUtil.e(AppConfig.TAG, "RootProxyManager: refusing the hev config (${e.javaClass.simpleName})")
+            return null
+        }
+        try {
+            File(cfgFile).writeText(hevConfig)
+            SecureFilePolicy.restrictToOwner(File(cfgFile))
+        } catch (e: Exception) {
+            LogUtil.e(AppConfig.TAG, "RootProxyManager: failed to write the hev config", e)
+            return null
+        }
+
         return buildString {
             appendLine("set -e")
             appendLine("BIN='${bin.absolutePath}'")
@@ -146,9 +168,6 @@ object RootProxyManager {
             // setting. No fwmark on hev's sockets: its only upstream connection is to 127.0.0.1
             // (loopback, already RETURNed by the 127.0.0.0/8 bypass) and the core's real outbound
             // runs as the app uid (RETURNed by the uid-owner rule), so traffic can't loop.
-            appendLine("cat > '$cfgFile' <<'HEVCFG'")
-            append(buildHevConfig(socksUsername = socksUsername, socksPassword = socksPassword, socksPort = port, ipv6 = ipv6))
-            appendLine("HEVCFG")
             appendLine("nohup \"\$BIN\" '$cfgFile' >'$logFile' 2>&1 &")
             appendLine("T2S_PID=\$!")
             appendLine("echo \$T2S_PID > '$pidFile'")
@@ -212,8 +231,8 @@ object RootProxyManager {
             appendLine("  address: '${AppConfig.LOOPBACK}'")
             appendLine("  udp: 'udp'")
             if (socksUsername != null && socksPassword != null) {
-                appendLine("  username: '$socksUsername'")
-                appendLine("  password: '$socksPassword'")
+                // Shared encoder with TProxyService: validates first, then single-quote escapes.
+                HevConfig.appendCredentialLines(this, socksUsername, socksPassword)
             }
             appendLine("  tcp-fastopen: true")
         }

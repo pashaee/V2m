@@ -2,9 +2,11 @@ package com.v2ray.ang.ui.routing
 
 import android.app.Application
 import com.v2ray.ang.AppConfig
+import com.v2ray.ang.core.DefaultRulesets
 import com.v2ray.ang.dto.entities.RulesetItem
 import com.v2ray.ang.extension.moveItem
 import com.v2ray.ang.handler.MmkvManager
+import com.v2ray.ang.handler.SettingsChangeManager
 import com.v2ray.ang.handler.SettingsManager
 import com.v2ray.ang.ui.base.BaseViewModel
 import com.v2ray.ang.util.JsonUtil
@@ -57,27 +59,31 @@ class RoutingSettingsViewModel(application: Application) : BaseViewModel(applica
         _domainStrategyFlow.value = savedStrategy
     }
 
-    fun updateDomainStrategy(value: String) {
+    fun updateDomainStrategy(value: String): Boolean {
         val cleanValue = value.takeIf { it.isNotBlank() } ?: DEFAULT_DOMAIN_STRATEGY
-        MmkvManager.encodeSettings(AppConfig.PREF_ROUTING_DOMAIN_STRATEGY, cleanValue)
+        if (!MmkvManager.encodeSettings(AppConfig.PREF_ROUTING_DOMAIN_STRATEGY, cleanValue)) return false
         _domainStrategyFlow.value = cleanValue
+        SettingsChangeManager.makeRestartService()
+        return true
     }
 
     fun toggleEnabled(id: String, enabled: Boolean) {
         val index = rulesets.indexOfFirst { it.id == id }
         if (index in rulesets.indices) {
             val updated = rulesets[index].copy(enabled = enabled)
+            if (!SettingsManager.saveRoutingRuleset(index, updated)) return
             rulesets[index] = updated
-            SettingsManager.saveRoutingRuleset(index, updated)
             _rulesetsFlow.value = rulesets.toList()
+            SettingsChangeManager.makeRestartService()
         }
     }
 
     fun update(position: Int, item: RulesetItem) {
         if (position in rulesets.indices) {
+            if (!SettingsManager.saveRoutingRuleset(position, item)) return
             rulesets[position] = item
-            SettingsManager.saveRoutingRuleset(position, item)
             _rulesetsFlow.value = rulesets.toList()
+            SettingsChangeManager.makeRestartService()
         }
     }
 
@@ -86,8 +92,9 @@ class RoutingSettingsViewModel(application: Application) : BaseViewModel(applica
             return
         }
         if (rulesets.moveItem(fromPosition, toPosition)) {
-            MmkvManager.encodeRoutingRulesets(rulesets)
+            if (!MmkvManager.encodeRoutingRulesets(rulesets)) return
             _rulesetsFlow.value = rulesets.toList()
+            SettingsChangeManager.makeRestartService()
         }
     }
 
@@ -132,6 +139,7 @@ class RoutingSettingsViewModel(application: Application) : BaseViewModel(applica
         }
         if (success) {
             reload()
+            SettingsChangeManager.makeRestartService()
         }
         return success
     }
@@ -142,47 +150,14 @@ class RoutingSettingsViewModel(application: Application) : BaseViewModel(applica
         return JsonUtil.toJson(list)
     }
 
-    private fun buildV2mDefaultsJson(): String {
-        return """
-        [
-          {
-            "id": "${Utils.getUuid()}",
-            "remarks": "Iran IP Direct",
-            "ip": ["geoip:ir"],
-            "outboundTag": "direct",
-            "enabled": true
-          },
-          {
-            "id": "${Utils.getUuid()}",
-            "remarks": "China IP Direct",
-            "ip": ["geoip:cn"],
-            "outboundTag": "direct",
-            "enabled": true
-          },
-          {
-            "id": "${Utils.getUuid()}",
-            "remarks": "Russia IP Direct",
-            "ip": ["geoip:ru"],
-            "outboundTag": "direct",
-            "enabled": true
-          },
-          {
-            "id": "${Utils.getUuid()}",
-            "remarks": "Block Porn",
-            "domain": ["geosite:category-porn"],
-            "outboundTag": "block",
-            "enabled": false
-          },
-          {
-            "id": "${Utils.getUuid()}",
-            "remarks": "Block Ads",
-            "domain": ["geosite:category-ads-all"],
-            "outboundTag": "block",
-            "enabled": true
-          }
-        ]
-        """.trimIndent()
-    }
+    /**
+     * The "restore defaults" payload.
+     *
+     * Same source as the install-time seed ([DefaultRulesets]); only the ids are assigned here, exactly like
+     * [reload] does for rows whose id is blank.
+     */
+    private fun buildV2mDefaultsJson(): String =
+        JsonUtil.toJson(DefaultRulesets.v2mDefaults().onEach { it.id = Utils.getUuid() })
 
     companion object {
         const val DEFAULT_DOMAIN_STRATEGY = "IPIfNonMatch"

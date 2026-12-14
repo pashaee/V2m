@@ -29,6 +29,8 @@ import com.v2ray.ang.AppConfig
 import com.v2ray.ang.AppConfig.VPN
 import com.v2ray.ang.R
 import com.v2ray.ang.core.DnsResolverValidation
+import com.v2ray.ang.core.KeepAlivePolicy
+import com.v2ray.ang.core.SettingsDefaults
 import com.v2ray.ang.core.SettingsValidation
 import com.v2ray.ang.core.PortInput
 import com.v2ray.ang.handler.AppLocaleManager
@@ -49,6 +51,9 @@ import com.v2ray.ang.ui.compose.ThemeManager
 import com.v2ray.ang.ui.compose.verticalScrollbar
 import com.v2ray.ang.util.HttpUtil
 import com.v2ray.ang.util.Utils
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 class SettingsActivity : BaseComponentActivity() {
 
@@ -90,20 +95,15 @@ fun SettingsScreen(
     var fakeDns by rememberMmkvBool(AppConfig.PREF_FAKE_DNS_ENABLED, false)
     var appendHttpProxy by rememberMmkvBool(AppConfig.PREF_APPEND_HTTP_PROXY, false)
     var vpnDns by rememberMmkvString(AppConfig.PREF_VPN_DNS, "")
-    var vpnBypassLan by rememberMmkvString(AppConfig.PREF_VPN_BYPASS_LAN, "0")
+    var vpnBypassLan by rememberMmkvString(AppConfig.PREF_VPN_BYPASS_LAN, SettingsDefaults.VPN_BYPASS_LAN)
     var vpnInterfaceAddress by rememberMmkvString(AppConfig.PREF_VPN_INTERFACE_ADDRESS_CONFIG_INDEX, "0")
     var vpnMtu by rememberMmkvString(AppConfig.PREF_VPN_MTU, "")
 
     var mux by rememberMmkvBool(AppConfig.PREF_MUX_ENABLED, false)
     var muxConcurrency by rememberMmkvString(AppConfig.PREF_MUX_CONCURRENCY, "4")
     var muxXudpConcurrency by rememberMmkvString(AppConfig.PREF_MUX_XUDP_CONCURRENCY, "8")
-    var muxXudpQuic by rememberMmkvString(AppConfig.PREF_MUX_XUDP_QUIC, "reject")
+    var muxXudpQuic by rememberMmkvString(AppConfig.PREF_MUX_XUDP_QUIC, SettingsDefaults.MUX_XUDP_QUIC)
 
-    var fragment by rememberMmkvBool(AppConfig.PREF_FRAGMENT_ENABLED, false)
-    var fragmentPackets by rememberMmkvString(AppConfig.PREF_FRAGMENT_PACKETS, "tlshello")
-    var fragmentLength by rememberMmkvString(AppConfig.PREF_FRAGMENT_LENGTH, "50-100")
-    var fragmentInterval by rememberMmkvString(AppConfig.PREF_FRAGMENT_INTERVAL, "10-20")
-    var fragmentMaxSplit by rememberMmkvString(AppConfig.PREF_FRAGMENT_MAXSPLIT, "10")
     var observatoryLeastPingInterval by rememberMmkvString(AppConfig.PREF_OBSERVATORY_LEAST_PING_INTERVAL, AppConfig.OBSERVATORY_LEAST_PING_INTERVAL)
     var observatoryLeastLoadInterval by rememberMmkvString(AppConfig.PREF_OBSERVATORY_LEAST_LOAD_INTERVAL, AppConfig.OBSERVATORY_LEAST_LOAD_INTERVAL)
     var observatoryLeastLoadMethod by rememberMmkvString(AppConfig.PREF_OBSERVATORY_LEAST_LOAD_METHOD, AppConfig.OBSERVATORY_LEAST_LOAD_METHOD)
@@ -123,7 +123,7 @@ fun SettingsScreen(
     var dynamicSocksPort by rememberMmkvBool(AppConfig.PREF_DYNAMIC_SOCKS_PORT, false)
     var socksUsername by rememberMmkvString(AppConfig.PREF_SOCKS_USERNAME, "")
     var socksPassword by rememberMmkvString(AppConfig.PREF_SOCKS_PASSWORD, "")
-    var socksEnableUdp by rememberMmkvBool(AppConfig.PREF_SOCKS_ENABLE_UDP, false)
+    var socksEnableUdp by rememberMmkvBool(AppConfig.PREF_SOCKS_ENABLE_UDP, SettingsDefaults.SOCKS_ENABLE_UDP)
     var proxySharing by rememberMmkvBool(AppConfig.PREF_PROXY_SHARING, false)
 
     var speedEnabled by rememberMmkvBool(AppConfig.PREF_SPEED_ENABLED, false)
@@ -143,17 +143,24 @@ fun SettingsScreen(
     var sniffingEnabled by rememberMmkvBool(AppConfig.PREF_SNIFFING_ENABLED, true)
     var routeOnlyEnabled by rememberMmkvBool(AppConfig.PREF_ROUTE_ONLY_ENABLED, false)
     var remoteDns by rememberMmkvString(AppConfig.PREF_REMOTE_DNS, "")
-    var quicPolicy by rememberMmkvString(AppConfig.PREF_QUIC_POLICY, "proxy")
+    var quicPolicy by rememberMmkvString(AppConfig.PREF_QUIC_POLICY, SettingsDefaults.QUIC_POLICY)
     var telegramRouting by rememberMmkvBool(AppConfig.PREF_TELEGRAM_ROUTING, true)
-    var keepAliveIdle by rememberMmkvString(AppConfig.PREF_TCP_KEEPALIVE_IDLE, "25")
-    var keepAliveInterval by rememberMmkvString(AppConfig.PREF_TCP_KEEPALIVE_INTERVAL, "10")
+    var keepAliveIdle by rememberMmkvString(
+        AppConfig.PREF_TCP_KEEPALIVE_IDLE,
+        KeepAlivePolicy.DEFAULT_IDLE_SECONDS.toString()
+    )
+    var keepAliveInterval by rememberMmkvString(
+        AppConfig.PREF_TCP_KEEPALIVE_INTERVAL,
+        KeepAlivePolicy.DEFAULT_INTERVAL_SECONDS.toString()
+    )
     var connIdle by rememberMmkvString(AppConfig.PREF_CONN_IDLE, "300")
-    var fragmentUdpNoise by rememberMmkvBool(AppConfig.PREF_FRAGMENT_UDP_NOISE, false)
-    var fragmentProfile by rememberMmkvString(AppConfig.PREF_FRAGMENT_PROFILE, "default")
     var connectionSettingsExpanded by remember { mutableStateOf(false) }
     var dnsHosts by rememberMmkvString(AppConfig.PREF_DNS_HOSTS, "")
     var coreLogLevel by rememberMmkvString(AppConfig.PREF_LOGLEVEL, "warning")
-    var outboundResolveMethod by rememberMmkvString(AppConfig.PREF_OUTBOUND_DOMAIN_RESOLVE_METHOD, "0")
+    var outboundResolveMethod by rememberMmkvString(
+        AppConfig.PREF_OUTBOUND_DOMAIN_RESOLVE_METHOD,
+        SettingsDefaults.OUTBOUND_DOMAIN_RESOLVE_METHOD
+    )
 
     var isBooted by rememberMmkvBool(AppConfig.PREF_IS_BOOTED, false)
     var delayTestUrl by rememberMmkvString(AppConfig.PREF_DELAY_TEST_URL, "")
@@ -188,14 +195,10 @@ fun SettingsScreen(
     val coreLogLevelValues = stringArrayResource(R.array.core_loglevel).toList()
     val outboundResolveEntries = stringArrayResource(R.array.outbound_domain_resolve_method).toList()
     val outboundResolveValues = stringArrayResource(R.array.outbound_domain_resolve_method_value).toList()
-    val quicPolicyEntries = stringArrayResource(R.array.quic_policy_entries).toList()
+    val quicPolicyEntries = stringArrayResource(R.array.quic_policy_entries_desc).toList()
     val quicPolicyValues = stringArrayResource(R.array.quic_policy_value).toList()
-    val fragmentProfileEntries = stringArrayResource(R.array.fragment_profile_entries).toList()
-    val fragmentProfileValues = stringArrayResource(R.array.fragment_profile_value).toList()
     val xudpQuicEntries = stringArrayResource(R.array.mux_xudp_quic_entries).toList()
     val xudpQuicValues = stringArrayResource(R.array.mux_xudp_quic_value).toList()
-    val fragmentPacketsEntries = stringArrayResource(R.array.fragment_packets).toList()
-    val fragmentPacketsValues = stringArrayResource(R.array.fragment_packets).toList()
     val observatoryLeastLoadMethodEntries = stringArrayResource(R.array.observatory_least_load_method).toList()
     val observatoryLeastLoadMethodValues = stringArrayResource(R.array.observatory_least_load_method).toList()
     val modeEntries = stringArrayResource(R.array.mode_entries).toList()
@@ -475,14 +478,19 @@ fun SettingsScreen(
                 SettingsEditItem(
                     title = stringResource(R.string.title_pref_remote_dns),
                     value = remoteDns,
-                    // ME-18: a resolver whose hostname cannot be pinned silently loses the DNS hijack (HI-05),
-                    // so it is rejected here instead of being persisted.
-                    validator = { text ->
-                        DnsResolverValidation.isValid(text) { host ->
-                            HttpUtil.resolveHostToIP(
-                                host,
-                                MmkvManager.decodeSettingsBool(AppConfig.PREF_PREFER_IPV6) == true
-                            )
+                    // Syntax is checked synchronously; hostname resolution is explicitly asynchronous.
+                    // The old code called the system resolver from the dialog's main-thread confirm callback.
+                    validator = { text -> DnsResolverValidation.isSyntacticallyValid(text) },
+                    suspendValidator = { text ->
+                        withContext(Dispatchers.IO) {
+                            withTimeoutOrNull(10_000L) {
+                                DnsResolverValidation.isValid(text) { host ->
+                                    HttpUtil.resolveHostToIP(
+                                        host,
+                                        MmkvManager.decodeSettingsBool(AppConfig.PREF_PREFER_IPV6) == true
+                                    )
+                                }
+                            } ?: false
                         }
                     },
                     validationError = stringResource(R.string.settings_invalid_remote_dns),
@@ -568,62 +576,15 @@ fun SettingsScreen(
                 onExpandedChange = { fragmentSettingsExpanded = it }
             )
             if (fragmentSettingsExpanded) {
+                // ME-001: the build deliberately never emits fragment/UDP-noise. Showing working
+                // controls here made users believe the feature was active. The stored values are
+                // untouched; the row is permanently disabled and explains why.
                 SettingsSwitchItem(
                     title = stringResource(R.string.title_pref_fragment_enabled),
-                    checked = fragment,
-                    onCheckedChange = { fragment = it }
-                )
-                SettingsListItem(
-                    title = stringResource(R.string.title_pref_fragment_packets),
-                    entries = fragmentPacketsEntries,
-                    values = fragmentPacketsValues,
-                    selectedValue = fragmentPackets,
-                    enabled = fragment,
-                    onSelected = { fragmentPackets = it }
-                )
-                SettingsEditItem(
-                    title = stringResource(R.string.title_pref_fragment_length),
-                    value = fragmentLength,
-                    enabled = fragment,
-                    onValueChanged = { fragmentLength = it }
-                )
-                SettingsEditItem(
-                    title = stringResource(R.string.title_pref_fragment_interval),
-                    value = fragmentInterval,
-                    enabled = fragment,
-                    onValueChanged = { fragmentInterval = it }
-                )
-                SettingsEditItem(
-                    title = stringResource(R.string.title_pref_fragment_maxsplit),
-                    value = fragmentMaxSplit,
-                    enabled = fragment,
-                    keyboardNumber = true,
-                    onValueChanged = { fragmentMaxSplit = it }
-                )
-                SettingsListItem(
-                    title = stringResource(R.string.title_pref_fragment_profile),
-                    entries = fragmentProfileEntries,
-                    values = fragmentProfileValues,
-                    selectedValue = fragmentProfile,
-                    enabled = fragment,
-                    onSelected = { value ->
-                        fragmentProfile = value
-                        // Presets only pre-fill length/interval; the fields stay editable afterwards.
-                        if (value == "mobile") {
-                            fragmentLength = "100-200"
-                            fragmentInterval = "5-10"
-                        } else {
-                            fragmentLength = "50-100"
-                            fragmentInterval = "10-20"
-                        }
-                    }
-                )
-                SettingsSwitchItem(
-                    title = stringResource(R.string.title_pref_fragment_udp_noise),
-                    summary = stringResource(R.string.summary_pref_fragment_udp_noise),
-                    checked = fragmentUdpNoise,
-                    enabled = fragment,
-                    onCheckedChange = { fragmentUdpNoise = it }
+                    summary = stringResource(R.string.settings_fragment_unsupported),
+                    checked = false,
+                    enabled = false,
+                    onCheckedChange = {}
                 )
             }
 

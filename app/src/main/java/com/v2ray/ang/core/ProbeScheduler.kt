@@ -21,6 +21,16 @@ internal object ProbeScheduler {
         val handoverInProgress: Boolean = false,
         /** The user is stopping the tunnel (HI-10). */
         val stopping: Boolean = false,
+        /**
+         * Whether the MTU can actually be written in this run mode.
+         *
+         * `CoreConfigManager` writes it only into the Xray `tun` inbound (`needTun()`); the HEV and root paths read
+         * the stored setting in their own YAML and the VpnService interface keeps the value it was established with.
+         * A probe on those paths would reload the core, spend budget and record a "success" for a value nothing
+         * applied, so it is not offered at all. The Android host decides the flag
+         * (`SettingsManager.isVpnMode() && !isUsingHevTun() && !isRootMode()`).
+         */
+        val mtuWritable: Boolean = true,
     ) {
         /** True when exploration is allowed at all. */
         val permitsProbing: Boolean
@@ -41,9 +51,17 @@ internal object ProbeScheduler {
         now: Long,
         environment: Environment,
         verdict: (String) -> Boolean,
+        currentValue: (TuningPolicy.Param) -> String? = { null },
     ): Plan? {
         if (!environment.permitsProbing) return null
-        val probe = TuningPolicy.nextProbe(record, mode, now, verdict) ?: return null
+        val probe = TuningPolicy.nextProbe(
+            record,
+            mode,
+            now,
+            verdict,
+            currentValue = currentValue,
+            writable = { param -> param != TuningPolicy.Param.MTU || environment.mtuWritable },
+        ) ?: return null
         return Plan(probe.first, probe.second)
     }
 
@@ -56,9 +74,10 @@ internal object ProbeScheduler {
             !environment.screenOn -> "the screen is off"
             !environment.batteryOk -> "the battery is low"
             !TuningPolicy.isAdaptive(mode) -> "the preset is $mode"
-            TuningPolicy.isProbingHalted(record) -> "the record is DEGRADED after a failure"
+            TuningPolicy.isProbingHalted(record, now) -> "the record is DEGRADED after a failure (hold window)"
             record.lastChangeAt > 0 && now - record.lastChangeAt < TuningPolicy.dwellMs(mode) -> "dwell window"
             record.probesThisHour >= TuningPolicy.budgetPerHour(mode) -> "hourly probe budget used"
+            !environment.mtuWritable -> "MTU tuning is disabled in this run mode (HEV/root/proxy-only)"
             else -> "no parameter left to explore"
         }
 }

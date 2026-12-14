@@ -10,9 +10,19 @@ import com.v2ray.ang.core.CoreServiceManager
 import com.v2ray.ang.handler.AppLocaleManager
 import com.v2ray.ang.handler.NotificationManager
 import com.v2ray.ang.util.LogUtil
-import java.lang.ref.SoftReference
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 
 class CoreProxyOnlyService : Service(), ServiceControl {
+
+    private val worker = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val stopper = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var startJob: Job? = null
     /**
      * Initializes the service.
      */
@@ -33,15 +43,23 @@ class CoreProxyOnlyService : Service(), ServiceControl {
         NotificationManager.ensureForeground()
         LogUtil.i(AppConfig.TAG, "StartCore-Proxy: Service command received")
 
-        if (CoreServiceManager.isRunning()) {
-            LogUtil.i(AppConfig.TAG, "StartCore-Proxy: Core is already running")
+        if (CoreServiceManager.isRunning() || startJob?.isActive == true) {
+            LogUtil.i(AppConfig.TAG, "StartCore-Proxy: Core is already running or starting")
             return START_STICKY
         }
 
-        if (!CoreServiceManager.startCoreLoop(null)) {
-            LogUtil.e(AppConfig.TAG, "StartCore-Proxy: Failed to start core loop")
-            stopSelf()
-            return START_NOT_STICKY
+        // Config synthesis, DNS and native start can block for seconds. Keep onStartCommand inside the
+        // foreground-service deadline and do the bootstrap on an owned IO worker.
+        startJob = worker.launch {
+            try {
+                if (!CoreServiceManager.startCoreLoop(null)) {
+                    LogUtil.e(AppConfig.TAG, "StartCore-Proxy: Failed to start core loop")
+                    stopSelf()
+                }
+            } catch (e: Exception) {
+                LogUtil.e(AppConfig.TAG, "StartCore-Proxy: bootstrap failed", e)
+                stopSelf()
+            }
         }
 
         return START_STICKY
@@ -52,7 +70,14 @@ class CoreProxyOnlyService : Service(), ServiceControl {
      */
     override fun onDestroy() {
         super.onDestroy()
-        CoreServiceManager.stopCoreLoop()
+        startJob?.cancel()
+        // Wait for an in-flight bootstrap to observe the cancellation *before* tearing the core down,
+        // otherwise a stop during start races a half-started core. Teardown is off the main thread.
+        stopper.launch {
+            startJob?.cancelAndJoin()
+            CoreServiceManager.stopCoreLoop()
+        }
+        worker.cancel()
     }
 
     /**

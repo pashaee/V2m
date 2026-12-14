@@ -39,6 +39,7 @@ import com.v2ray.ang.dto.entities.RulesetItem
 import com.v2ray.ang.extension.nullIfBlank
 import com.v2ray.ang.extension.toast
 import com.v2ray.ang.extension.toastSuccess
+import com.v2ray.ang.handler.SettingsChangeManager
 import com.v2ray.ang.handler.SettingsManager
 import com.v2ray.ang.ui.apppicker.AppPickerActivity
 import com.v2ray.ang.ui.base.BaseComponentActivity
@@ -92,7 +93,11 @@ class RoutingEditActivity : BaseComponentActivity() {
         if (position < 0 && rulesetItem.id.isEmpty()) {
             rulesetItem.id = UUID.randomUUID().toString()
         }
-        SettingsManager.saveRoutingRuleset(position, rulesetItem)
+        if (!SettingsManager.saveRoutingRuleset(position, rulesetItem)) {
+            toast(R.string.toast_failure)
+            return false
+        }
+        SettingsChangeManager.makeRestartService()
         toastSuccess(R.string.toast_success)
         finish()
         return true
@@ -101,7 +106,9 @@ class RoutingEditActivity : BaseComponentActivity() {
     private fun deleteServer(): Boolean {
         if (position >= 0) {
             lifecycleScope.launch(Dispatchers.IO) {
-                SettingsManager.removeRoutingRuleset(position)
+                if (SettingsManager.removeRoutingRuleset(position)) {
+                    SettingsChangeManager.makeRestartService()
+                }
                 withContext(Dispatchers.Main) { finish() }
             }
         }

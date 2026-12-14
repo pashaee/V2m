@@ -18,6 +18,7 @@ import com.v2ray.ang.R
 import com.v2ray.ang.contracts.ServiceControl
 import com.v2ray.ang.contracts.Tun2SocksControl
 import com.v2ray.ang.core.CoreServiceManager
+import com.v2ray.ang.core.VpnDnsPolicy
 import com.v2ray.ang.core.VpnRoutePlan
 import com.v2ray.ang.handler.AppLocaleManager
 import com.v2ray.ang.handler.MmkvManager
@@ -26,7 +27,6 @@ import com.v2ray.ang.handler.SettingsManager
 import com.v2ray.ang.helper.MessageHelper
 import com.v2ray.ang.root.RootLanSharing
 import com.v2ray.ang.util.LogUtil
-import com.v2ray.ang.util.Utils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -176,7 +176,12 @@ class CoreVpnService : VpnService(), ServiceControl {
             return false
         }
 
-        RootLanSharing.startClientSharing(this)
+        RootLanSharing.startClientSharing(this) { started ->
+            if (!started) {
+                // Distinct from "feature is off": the user asked for LAN sharing and it did not start.
+                LogUtil.w(AppConfig.TAG, "StartCore-VPN: root LAN sharing requested but not active")
+            }
+        }
         return true
     }
 
@@ -274,18 +279,27 @@ class CoreVpnService : VpnService(), ServiceControl {
             addRouteSafely(builder, route, vpnConfig.ipv6Client)
         }
 
-        val validDnsServers = SettingsManager.getVpnDnsServers()
-            .filter { Utils.isPureIpAddress(it) }
-        if (validDnsServers.isNotEmpty()) {
-            validDnsServers.forEach { builder.addDnsServer(it) }
-        } else {
-            val configured = SettingsManager.getVpnDnsServers().joinToString(",")
-            val fallbackDns = AppConfig.DNS_VPN.takeIf { Utils.isPureIpAddress(it) } ?: "1.1.1.1"
+        // The platform resolver is deliberately *not* the core's resolver: it only serves apps that ask the
+        // system while the TUN is up. VpnDnsPolicy keeps the interface valid when the user's list has no IP,
+        // and never invents a second default: the single placeholder is AppConfig.DNS_VPN.
+        val dnsPlan = VpnDnsPolicy.plan(SettingsManager.getVpnDnsServers())
+        dnsPlan.servers.forEach { builder.addDnsServer(it) }
+        if (dnsPlan.rejected.isNotEmpty()) {
             LogUtil.w(
                 AppConfig.TAG,
-                "VPN DNS '$configured' contains no IP address, falling back to $fallbackDns"
+                "VPN DNS entry ${dnsPlan.rejected.joinToString(",")} is not an IP address and was ignored"
             )
-            builder.addDnsServer(fallbackDns)
+        }
+        if (dnsPlan.usedFallback) {
+            LogUtil.w(
+                AppConfig.TAG,
+                "No usable VPN DNS configured; advertising ${dnsPlan.servers.first()} as a placeholder. " +
+                        "If that resolver is blocked from inside the tunnel, DNS lookups will time out: " +
+                        "set a reachable resolver in the VPN DNS row."
+            )
+        }
+        if (dnsPlan.servers.isEmpty()) {
+            LogUtil.e(AppConfig.TAG, "No usable VPN DNS server; the interface will have no resolver")
         }
     }
 

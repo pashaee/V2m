@@ -127,8 +127,22 @@ object BackupManager {
     internal fun exportsSetting(key: String): Boolean =
         key in STRING_KEYS || key in BOOLEAN_KEYS || key in SET_KEYS
 
-    /** Builds the envelope and returns the zip to share/upload. */
-    fun export(cacheDir: File, appName: String, passphrase: String?): ExportResult {
+    /**
+     * Builds the envelope and returns the zip to share/upload.
+     *
+     * A backup contains profile credentials, subscription tokens, SOCKS/WebDAV credentials. Producing a
+     * readable ZIP therefore requires an explicit passphrase. [allowPlaintext] exists only for an
+     * intentionally separate compatibility path and must never be the default.
+     */
+    fun export(
+        cacheDir: File,
+        appName: String,
+        passphrase: String?,
+        allowPlaintext: Boolean = false,
+    ): ExportResult {
+        if (passphrase.isNullOrEmpty() && !allowPlaintext) {
+            return ExportResult.Failed("a non-empty passphrase is required for a backup")
+        }
         val staging = File(cacheDir, "backup_${System.currentTimeMillis()}")
         return try {
             if (!staging.mkdirs() && !staging.isDirectory) {
@@ -241,65 +255,22 @@ object BackupManager {
         }
     }
 
-    /** Writes the envelope back through the storage API. */
+    /** Writes the envelope through the staged, rollback-protected storage writer. */
     private fun apply(envelope: BackupEnvelope): ImportResult {
-        var restored = 0
-        var unreadable = 0
-
-        MmkvManager.removeAllServer()
-        MmkvManager.encodeSubsList(mutableListOf())
-
-        envelope.profiles.forEach { backupProfile ->
-            try {
-                MmkvManager.encodeServerConfig(backupProfile.guid, backupProfile.item)
-                backupProfile.raw?.let { MmkvManager.encodeServerRaw(backupProfile.guid, it) }
-                restored++
-            } catch (e: Exception) {
-                unreadable++
-                LogUtil.w(
-                    AppConfig.TAG,
-                    "BackupManager: profile '${backupProfile.item.remarks}' could not be restored: ${e.message}"
-                )
-            }
+        val writer = try {
+            MmkvManager.beginRestoreWriter()
+        } catch (e: Exception) {
+            return ImportResult.Failed("storage is not ready for restore: ${e.message ?: e.javaClass.simpleName}")
         }
+        return when (val outcome = BackupRestorePlan.apply(envelope, writer)) {
+            is RestoreOutcome.Ok -> ImportResult.Ok(
+                restored = outcome.restored,
+                unreadable = 0,
+                subscriptions = outcome.subscriptions,
+            )
 
-        envelope.subscriptions.forEach {
-            try {
-                MmkvManager.encodeSubscription(it.guid, it.item)
-            } catch (e: Exception) {
-                LogUtil.w(AppConfig.TAG, "BackupManager: subscription '${it.item.remarks}' skipped: ${e.message}")
-            }
+            is RestoreOutcome.Failed -> ImportResult.Failed(outcome.reason)
         }
-        MmkvManager.encodeSubsList(envelope.subscriptions.map { it.guid }.toMutableList())
-
-        envelope.groups.forEach { MmkvManager.encodeServerList(it.guids.toMutableList(), it.id) }
-
-        envelope.webdav?.let { MmkvManager.encodeWebDavConfig(it) }
-        MmkvManager.encodeRoutingRulesets(envelope.routingRulesets.toMutableList())
-        envelope.assets.forEach { MmkvManager.encodeAsset(it.id, it.item) }
-
-        applySettings(envelope.settings, restoredGuids = envelope.profiles.map { it.guid }.toSet())
-
-        if (restored == 0 && envelope.profiles.isNotEmpty()) {
-            return ImportResult.Failed("no profile could be read from the backup")
-        }
-        return ImportResult.Ok(
-            restored = restored,
-            unreadable = unreadable,
-            subscriptions = envelope.subscriptions.size,
-        )
-    }
-
-    private fun applySettings(settings: BackupSettings, restoredGuids: Set<String>) {
-        settings.strings.forEach { (key, value) -> MmkvManager.encodeSettings(key, value) }
-        settings.booleans.forEach { (key, value) -> MmkvManager.encodeSettings(key, value) }
-        settings.stringSets.forEach { (key, value) -> MmkvManager.encodeSettings(key, value.toMutableSet()) }
-
-        settings.selectedGroup?.takeIf { it.isNotEmpty() }?.let {
-            MmkvManager.encodeSettings(AppConfig.CACHE_SUBSCRIPTION_ID, it)
-        }
-        settings.selectedServer?.takeIf { it in restoredGuids }?.let { MmkvManager.setSelectServer(it) }
-        if (settings.startOnBoot) MmkvManager.encodeStartOnBoot(true)
     }
 
     /**
@@ -307,11 +278,44 @@ object BackupManager {
      * It is restored as-is, then readability is measured so the caller can warn truthfully.
      */
     private fun readableProfilesAfterLegacyRestore(staging: File): Int {
-        val count = MMKV.restoreAllFromDirectory(staging.absolutePath)
+        val rollback = File(staging.parentFile, "legacy_rollback_${System.currentTimeMillis()}")
+        val hadSnapshot = try {
+            rollback.mkdirs()
+            MMKV.backupAllToDirectory(rollback.absolutePath) >= 0 &&
+                    !rollback.listFiles().isNullOrEmpty()
+        } catch (e: Exception) {
+            LogUtil.e(AppConfig.TAG, "BackupManager: legacy rollback snapshot failed", e)
+            false
+        }
+        if (!hadSnapshot) {
+            LogUtil.e(AppConfig.TAG, "BackupManager: legacy restore refused; no rollback snapshot")
+            return 0
+        }
+
+        val count = try {
+            MMKV.restoreAllFromDirectory(staging.absolutePath)
+        } catch (e: Exception) {
+            LogUtil.e(AppConfig.TAG, "BackupManager: legacy restore failed", e)
+            -1
+        }
+        val readable = MmkvManager.decodeAllServerList()
+            .count { MmkvManager.decodeServerConfig(it) != null }
+
+        if (count < 0 || readable == 0) {
+            // A legacy dump from another device cannot be decrypted here. Put the previous stores back
+            // instead of leaving the user with an empty list after an explicit restore.
+            try {
+                MMKV.restoreAllFromDirectory(rollback.absolutePath)
+                LogUtil.w(AppConfig.TAG, "BackupManager: legacy restore rolled back")
+            } catch (e: Exception) {
+                LogUtil.e(AppConfig.TAG, "BackupManager: legacy rollback failed", e)
+            }
+        }
+        rollback.deleteRecursively()
         LogUtil.w(
             AppConfig.TAG,
-            "BackupManager: restored $count legacy MMKV store(s); secrets from another device cannot be decrypted"
+            "BackupManager: restored $count legacy MMKV store(s); readable profiles=$readable"
         )
-        return MmkvManager.decodeAllServerList().count { MmkvManager.decodeServerConfig(it) != null }
+        return readable
     }
 }

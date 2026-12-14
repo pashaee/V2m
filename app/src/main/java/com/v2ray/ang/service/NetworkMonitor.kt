@@ -5,6 +5,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import com.v2ray.ang.AppConfig
+import com.v2ray.ang.core.HandoverReloadPolicy
 import com.v2ray.ang.core.NetworkFilter
 import com.v2ray.ang.core.ReloadBackoff
 import com.v2ray.ang.util.LogUtil
@@ -32,6 +33,10 @@ class NetworkMonitor(
     private val onHandover: () -> Boolean,
     /** A real upstream change; the adaptive engine re-scopes its per-network state here. */
     private val onNetworkChanged: () -> Unit = {},
+    /** The user still wants the tunnel (not stopped/stopping); checked before a quiet-window attempt. */
+    private val isStillWanted: () -> Boolean = { true },
+    /** Lifecycle generation, so a quiet-window attempt captured for an older session cannot run. */
+    private val lifecycleGeneration: () -> Long = { 0L },
 ) {
     private companion object {
         /** Wi-Fi handovers are usually clean; cellular tower changes are not. */
@@ -44,8 +49,13 @@ class NetworkMonitor(
     private var upstream: Network? = null
     private var upstreamIsCellular = false
     private var handoverJob: Job? = null
+
+    /** The single pending quiet-window recovery attempt (phase 3); never more than one. */
+    private var quietJob: Job? = null
     private var registered = false
-    private var consecutiveReloads = 0
+
+    /** Event-driven attempt ledger; it never schedules a retry on its own (see [ReloadBackoff]). */
+    private val handoverPolicy = HandoverReloadPolicy()
 
     /**
      * Unfortunately registerDefaultNetworkCallback is going to return our VPN interface:
@@ -127,9 +137,11 @@ class NetworkMonitor(
     fun unregister() {
         handoverJob?.cancel()
         handoverJob = null
+        quietJob?.cancel()
+        quietJob = null
         upstream = null
         upstreamIsCellular = false
-        consecutiveReloads = 0
+        handoverPolicy.reset()
         if (!registered) return
         registered = false
         try {
@@ -146,9 +158,32 @@ class NetworkMonitor(
 
     private fun scheduleHandover(network: Network) {
         val debounceMs = if (upstreamIsCellular) HANDOVER_DEBOUNCE_CELLULAR_MS else HANDOVER_DEBOUNCE_WIFI_MS
+        // Bounded retries: after ReloadBackoff.MAX_ATTEMPTS consecutive failures the automatic reload pauses for
+        // ReloadBackoff.QUIET_MS instead of tearing the core down on every tower change. The new upstream network
+        // was already handed to the platform in onAvailable(), so staying quiet keeps the tunnel usable.
+        //
+        // A real event supersedes any armed quiet-window attempt: one window, one attempt. An attempt that is already
+        // executing owns the window, so this event is ignored instead of racing it.
+        val now = System.currentTimeMillis()
+        if (handoverPolicy.isQuietExecuting()) {
+            LogUtil.i(AppConfig.TAG, "NetworkMonitor: quiet-window recovery is running; ignoring this event")
+            return
+        }
+        handoverPolicy.cancelQuietAttempt()
+        quietJob?.cancel()
+        quietJob = null
+        val plan = handoverPolicy.onNetworkEvent(now) ?: run {
+            LogUtil.w(
+                AppConfig.TAG,
+                "NetworkMonitor: ${handoverPolicy.consecutiveFailures} handover reloads failed in a row; " +
+                        "keeping the tunnel up and ignoring this event for ${ReloadBackoff.QUIET_MS}ms"
+            )
+            scheduleQuietRecovery()
+            return
+        }
         // Exponential backoff keeps a flapping network from reloading the core in a tight loop. It is only
         // reset by a reload that succeeded (see ReloadBackoff), never by an arbitrary attempt count.
-        val backoffMs = ReloadBackoff.delayMs(consecutiveReloads)
+        val backoffMs = plan.delayMs
         LogUtil.i(
             AppConfig.TAG,
             "NetworkMonitor: Upstream is now $network (cellular=$upstreamIsCellular, " +
@@ -159,13 +194,69 @@ class NetworkMonitor(
             try {
                 delay(debounceMs + backoffMs)
                 val handled = onHandover()
-                consecutiveReloads = if (handled) 0 else consecutiveReloads + 1
+                handoverPolicy.onResult(handled)
+                if (!handled) scheduleQuietRecovery()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                consecutiveReloads += 1
+                handoverPolicy.onResult(false)
+                scheduleQuietRecovery()
                 LogUtil.e(AppConfig.TAG, "NetworkMonitor: Failed to handle upstream change", e)
             }
         }
+    }
+
+    /**
+     * Schedules the single quiet-window attempt, if the ladder is at the cap.
+     *
+     * This is the phase-3 addition: after five failed reloads the tunnel may be broken while the network is still
+     * usable, and the next network callback may never come (the phone stays on the same tower). Exactly one delayed
+     * job is armed for [HandoverReloadPolicy.dueAt]; before it runs it re-checks that the tunnel is still wanted, an
+     * upstream exists and the lifecycle generation is unchanged, and it only proceeds when no network event has
+     * already consumed the window. Nothing here calls an external service: it reuses the existing reload path with
+     * the existing (jittered, capped) backoff.
+     */
+    private fun scheduleQuietRecovery() {
+        val due = handoverPolicy.dueAt() ?: return
+        val previous = quietJob
+        val capturedGeneration = lifecycleGeneration()
+        quietJob = CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val waitMs = (due - System.currentTimeMillis()).coerceAtLeast(0L)
+                delay(waitMs)
+                if (!registered) return@launch
+                val plan = handoverPolicy.planQuietRecovery(
+                    now = System.currentTimeMillis(),
+                    context = HandoverReloadPolicy.QuietContext(
+                        stillWanted = isStillWanted(),
+                        usableNetwork = upstream != null,
+                        generation = lifecycleGeneration(),
+                    ),
+                ) ?: return@launch
+                if (!handoverPolicy.claimQuietAttempt(capturedGeneration)) {
+                    LogUtil.i(AppConfig.TAG, "NetworkMonitor: quiet-window recovery superseded; not reloading")
+                    return@launch
+                }
+                LogUtil.i(
+                    AppConfig.TAG,
+                    "NetworkMonitor: quiet window elapsed with the tunnel still wanted; one recovery attempt " +
+                            "(backoff=${plan.delayMs}ms)"
+                )
+                delay(plan.delayMs)
+                val handled = onHandover()
+                handoverPolicy.onResult(handled)
+                // This job is finishing; clear the slot so the next arming cannot cancel its own successor.
+                quietJob = null
+                if (!handled) scheduleQuietRecovery()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handoverPolicy.onResult(false)
+                quietJob = null
+                LogUtil.e(AppConfig.TAG, "NetworkMonitor: quiet-window recovery failed", e)
+            }
+        }
+        // Assigned before cancelling, so a job that arms its successor never cancels the successor.
+        previous?.cancel()
     }
 }

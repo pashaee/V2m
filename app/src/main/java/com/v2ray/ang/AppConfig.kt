@@ -105,10 +105,10 @@ object AppConfig {
     /** Fragment preset: default (50-100/10-20) or mobile (100-200/5-10). */
     const val PREF_FRAGMENT_PROFILE = "pref_fragment_profile"
 
-    /** TCP keep-alive idle time in seconds; Iranian carrier NATs are aggressive (default 25). */
+    /** TCP keep-alive idle time in seconds; Iranian carrier NATs are aggressive (default 25, see KeepAlivePolicy). */
     const val PREF_TCP_KEEPALIVE_IDLE = "pref_tcp_keepalive_idle"
 
-    /** TCP keep-alive interval in seconds (default 10). */
+    /** TCP keep-alive interval in seconds (default 10, see KeepAlivePolicy). */
     const val PREF_TCP_KEEPALIVE_INTERVAL = "pref_tcp_keepalive_interval"
 
     /** TCP Fast Open; off by default because Iranian middleboxes often drop SYNs with data. */
