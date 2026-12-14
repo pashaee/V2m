@@ -63,6 +63,17 @@ internal object CoreConfigCapabilities {
         markSupported(CapabilityKeyCodec.CAP_VLESS_UDP443, supported)
 
     /**
+     * `null` means "never probed against this core build".
+     *
+     * Unlike the two knobs above this verdict is **not** emitted optimistically: a core that does not know
+     * `Decoy222.*` rejects the whole config, so the app only writes the dialMode once this reads `true`.
+     */
+    fun isDecoy222Supported(): Boolean? = isSupported(CapabilityKeyCodec.CAP_DECOY222)
+
+    fun markDecoy222(supported: Boolean) =
+        markSupported(CapabilityKeyCodec.CAP_DECOY222, supported)
+
+    /**
      * `true` only when the running core proved it accepts the key.
      *
      * Used by the adaptive engine, which must never emit a key on a guess: `null` (never tried) and `false`

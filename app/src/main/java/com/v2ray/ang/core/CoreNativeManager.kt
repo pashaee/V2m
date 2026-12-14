@@ -36,6 +36,10 @@ object CoreNativeManager {
                 LogUtil.i(AppConfig.TAG, "V2Ray core environment initialized successfully")
                 // Cache the version for the UI process: About/CheckUpdate must not load libgojni themselves.
                 cacheCoreVersion()
+                // DECOY phase: decide the version-keyed `decoy222` capability once per core build (a plain
+                // file scan of the installed library, no core start) so config generation knows whether it
+                // may emit `sockopt.dialMode = "Decoy222.auto.…"`.
+                Decoy222CapabilityProbe.ensureVerdict(context)
             } catch (e: Exception) {
                 LogUtil.e(AppConfig.TAG, "Failed to initialize V2Ray core environment", e)
                 initialized.set(false)

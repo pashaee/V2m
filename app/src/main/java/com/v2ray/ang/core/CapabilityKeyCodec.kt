@@ -34,8 +34,24 @@ internal object CapabilityKeyCodec {
     const val CAP_CONGESTION_BBR = "congestion-bbr"
     const val CAP_XHTTP_XMUX = "xhttp-xmux"
 
+    /**
+     * DECOY phase: the core understands the `Decoy222.*` dialect of `sockopt.dialMode`.
+     *
+     * A core that does not know the name rejects the whole config at load time
+     * (`unsupported dialMode: Decoy222.auto.…`), so this verdict is never optimistic — it is only `true`
+     * when the bundled `libgojni.so` proved it carries the dialect.
+     */
+    const val CAP_DECOY222 = "decoy222"
+
     /** All capabilities the app can probe today. */
-    val ALL = listOf(CAP_DNS_QUERY_STRATEGY, CAP_VLESS_UDP443, CAP_MUX_XUDP, CAP_CONGESTION_BBR, CAP_XHTTP_XMUX)
+    val ALL = listOf(
+        CAP_DNS_QUERY_STRATEGY,
+        CAP_VLESS_UDP443,
+        CAP_MUX_XUDP,
+        CAP_CONGESTION_BBR,
+        CAP_XHTTP_XMUX,
+        CAP_DECOY222,
+    )
 
     /** Builds the storage key for one verdict. */
     fun key(version: String?, name: String): String =

@@ -53,8 +53,11 @@ object CoreServiceManager {
 
     // LO-003: the timer key names live in ConnectionTimer; they are unchanged on disk.
 
-    /** At most one retry per unproven knob (queryStrategy, then -udp443). */
-    private const val MAX_CAPABILITY_FALLBACK_ATTEMPTS = 2
+    /**
+     * At most one retry per unproven knob: `dns.queryStrategy`, the `-udp443` flow variant and the DECOY
+     * phase's `Decoy222` dialMode. The budget is one attempt per knob plus the initial one.
+     */
+    private const val MAX_CAPABILITY_FALLBACK_ATTEMPTS = 4
 
     /** Bound for building a config during a handover reload (keeps the blackhole window short). */
     private const val RELOAD_BUILD_TIMEOUT_MS = 3_000L
@@ -362,6 +365,21 @@ object CoreServiceManager {
                 "StartCore-Manager: core rejected the config, retrying with plain xtls-rprx-vision"
             )
             CoreConfigCapabilities.markVlessUdp443(false)
+            startLoopWithCapabilityFallback(service, guid, tunFd, attempt + 1)
+            return
+        }
+
+        // DECOY phase: the dialMode itself is the acceptance check. A core that refuses `Decoy222.*` (or this
+        // dialect variant) can never be handed it again — the verdict is version-keyed, so a later `.aar`
+        // swap re-probes instead of inheriting this answer.
+        if (result.content.contains("Decoy222.") &&
+            CoreConfigCapabilities.isDecoy222Supported() != false
+        ) {
+            LogUtil.w(
+                AppConfig.TAG,
+                "StartCore-Manager: core rejected the config, retrying without the Decoy222 dialMode"
+            )
+            CoreConfigCapabilities.markDecoy222(false)
             startLoopWithCapabilityFallback(service, guid, tunFd, attempt + 1)
             return
         }
