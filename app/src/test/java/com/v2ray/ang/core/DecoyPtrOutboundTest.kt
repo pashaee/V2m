@@ -193,4 +193,15 @@ class DecoyPtrOutboundTest {
         )
         assertEquals(2, two.servers.size)
     }
+
+    @Test
+    fun aBuildThatStripsTheDecoyNeverResolvesThePointer() {
+        // share/latency builds pass `decoyPointer = false`: they strip the decoy anyway, so a network lookup
+        // there would only delay a share sheet or a speed test.
+        val tuning = BuildTuning("n_ptr_share", null, false, emptyMap(), decoyPointer = false)
+        val outbound = CoreOutboundBuilder.convert(vlessTlsWs(), tuning)!!
+        CoreConfigManager.stripGlobalDecoy222(listOf(outbound))
+        assertFalse(JsonUtil.toJson(outbound).contains("Decoy222"))
+        assertTrue("a stripped build must not pay for a pointer lookup", dns.servers.isEmpty())
+    }
 }
