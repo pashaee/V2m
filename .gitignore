@@ -12,3 +12,22 @@ app/fdroid/release/
 
 # Machine-specific SDK path (must never be committed)
 local.properties
+
+# ---------------------------------------------------------------
+# F5 (owner decision): local-only working files that must never be pushed again.
+# They stay on disk for local use; this only keeps them out of the index so a
+# future push cannot bring back what the owner deleted on the web.
+# ---------------------------------------------------------------
+/audit-v2m/
+/_imports_map.txt
+/kotlin_file_list.txt
+/manifest_path.txt
+/CLINE_*.md
+*.log
+*.bak
+/.idea/
+/docs/
+
+# Owner decision (F5): the legacy mycert assets stay out of the repository.
+# Scrubbing/rotating the historical copies is DEFERRED BY OWNER (see the FIX report).
+app/src/main/assets/mycert.*
