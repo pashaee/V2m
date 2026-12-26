@@ -59,7 +59,8 @@ android {
             if (releaseSign.storeFile?.exists() == true) {
                 signingConfig = releaseSign
             }
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
