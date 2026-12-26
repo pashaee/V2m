@@ -381,6 +381,17 @@
                 android:resource="@xml/cache_paths" />
         </provider>
 
+        <!-- BUG-005: analytics collection stays off; nothing on the connect/update/health-check path may depend on Google. -->
+        <meta-data
+            android:name="firebase_analytics_collection_enabled"
+            android:value="false" />
+        <meta-data
+            android:name="google_analytics_adid_collection_enabled"
+            android:value="false" />
+        <meta-data
+            android:name="google_analytics_default_allow_ad_personalization_signals"
+            android:value="false" />
+
         <service
             android:name=".MyFirebaseMessagingService"
             android:exported="false">
