@@ -41,8 +41,17 @@ open class FmtBase {
      * @return a map of query parameters
      */
     fun getQueryParam(uri: URI): Map<String, String> {
-        return uri.rawQuery.split("&")
-            .associate { it.split("=").let { (k, v) -> k to Utils.decodeURIComponent(v) } }
+        val raw = uri.rawQuery ?: return emptyMap()
+        val result = LinkedHashMap<String, String>()
+        for (pair in raw.split("&")) {
+            if (pair.isEmpty()) continue
+            val separator = pair.indexOf('=')
+            val key = if (separator >= 0) pair.substring(0, separator) else pair
+            val value = if (separator >= 0) pair.substring(separator + 1) else ""
+            if (key.isEmpty()) continue
+            result[key] = Utils.decodeURIComponent(value)
+        }
+        return result
     }
 
     /**
