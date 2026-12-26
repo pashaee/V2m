@@ -568,25 +568,31 @@ object AngConfigManager {
             val proxyUsername = SettingsManager.getSocksUsername()
             val proxyPassword = SettingsManager.getSocksPassword()
 
-            var configText = try {
-                val httpPort = SettingsManager.getHttpPort()
-                HttpUtil.getUrlContentWithUserAgent(
-                    UrlContentRequest(
-                        url = url,
-                        userAgent = userAgent,
-                        requestHeaders = requestHeaders,
-                        timeout = 15000,
-                        httpPort = httpPort,
-                        proxyUsername = proxyUsername,
-                        proxyPassword = proxyPassword
+            var configText = ""
+            val httpPort = SettingsManager.getHttpPort()
+            // A second, longer attempt: one 15 s window is too tight for a throttled Iranian mobile link, while a
+            // closed local proxy port fails instantly, so the extra attempt costs nothing when the tunnel is down.
+            for (attemptTimeoutMs in intArrayOf(15000, 30000)) {
+                configText = try {
+                    HttpUtil.getUrlContentWithUserAgent(
+                        UrlContentRequest(
+                            url = url,
+                            userAgent = userAgent,
+                            requestHeaders = requestHeaders,
+                            timeout = attemptTimeoutMs,
+                            httpPort = httpPort,
+                            proxyUsername = proxyUsername,
+                            proxyPassword = proxyPassword
+                        )
                     )
-                )
-            } catch (e: Exception) {
-                LogUtil.e(
-                    AppConfig.ANG_PACKAGE,
-                    "Update subscription: proxy not ready or other error (${e.javaClass.simpleName})"
-                )
-                ""
+                } catch (e: Exception) {
+                    LogUtil.e(
+                        AppConfig.ANG_PACKAGE,
+                        "Update subscription: proxy not ready or other error (${e.javaClass.simpleName})"
+                    )
+                    ""
+                }
+                if (configText.isNotEmpty()) break
             }
             // ME-16: a direct (outside the tunnel) subscription fetch exposes the URL/token to the ISP path
             // and is usually blocked anyway; it is opt-in now.
