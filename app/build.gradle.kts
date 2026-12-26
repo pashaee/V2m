@@ -255,9 +255,9 @@ dependencies {
     coreLibraryDesugaring(libs.desugar.jdk.libs)
 
     // Firebase
-    implementation(platform("com.google.firebase:firebase-bom:33.1.2"))
-    implementation("com.google.firebase:firebase-messaging-ktx")
-    implementation("com.google.firebase:firebase-analytics-ktx")
+    "playstoreImplementation"(platform("com.google.firebase:firebase-bom:33.1.2"))
+    "playstoreImplementation"("com.google.firebase:firebase-messaging-ktx")
+    "playstoreImplementation"("com.google.firebase:firebase-analytics-ktx")
 
     // Media3 (ExoPlayer) برای پخش فیلم، سریال و زیرنویس در بخش Films
     val media3Version = "1.4.1"
