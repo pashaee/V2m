@@ -30,7 +30,9 @@ internal object DnsPinStore {
 
         override fun readGeneration(): Long = MmkvManager.decodeSettingsLong(GENERATION_KEY, 0L)
         override fun writeGeneration(generation: Long) {
-            MmkvManager.encodeSettings(GENERATION_KEY, generation.toString())
+            // The value is read back with `decodeSettingsLong`, so it must be stored as a Long: MMKV keeps the
+            // type of a key, and a String-typed entry makes the read fall back to the default (generation stays 1).
+            MmkvManager.encodeSettings(GENERATION_KEY, generation)
         }
     }
 

@@ -3,6 +3,7 @@ package com.v2ray.ang.core
 import android.content.Context
 import com.v2ray.ang.AppConfig
 import com.v2ray.ang.handler.SettingsManager
+import com.v2ray.ang.util.HttpUtil
 import com.v2ray.ang.util.LogUtil
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -102,6 +103,7 @@ internal object AdaptiveTuningEngine {
         applyFailures = 0
         retryAfter = 0L
         DnsPinStore.invalidateAll()
+        HttpUtil.clearDnsCache()
         pending = null
         NetworkTuningStore.clearPending()
         // F4: a new upstream means a new byte baseline and a fresh signal window.

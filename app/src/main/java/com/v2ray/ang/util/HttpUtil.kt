@@ -42,6 +42,12 @@ object HttpUtil {
 
     private val dnsCache = ConcurrentHashMap<String, CachedResolution>()
 
+    /**
+     * Drops every cached resolution. A handover invalidates the pins, and the five-minute resolution cache
+     * must not keep handing out an answer learned on the previous network.
+     */
+    fun clearDnsCache() = dnsCache.clear()
+
     /** Outcome of a bounded [java.util.concurrent.Future] wait. */
     internal sealed class Await<out T> {
         /** The task finished in time; [value] may be `null` for a `null` task result. */
