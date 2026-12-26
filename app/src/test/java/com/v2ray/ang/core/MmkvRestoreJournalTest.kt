@@ -41,6 +41,32 @@ class MmkvRestoreJournalTest {
     }
 
     @Test
+    fun aRepeatedRecoveryIsANoOpOnceTheJournalIsClear() {
+        val source = managerSource()
+        val recover = recoverBody(source)
+        // Clearing the marker first makes every later call return before touching the snapshot again, so two
+        // processes racing at startup cannot both roll the snapshot back.
+        assertTrue(recover.contains("if (!restoreMarkerSet()) return"))
+        assertTrue(recover.indexOf("if (!restoreMarkerSet()) return") < recover.indexOf("MMKV.restoreAllFromDirectory"))
+        // The process runs the recovery exactly once, right after MMKV itself is initialized.
+        assertEquals(1, Regex("recoverInterruptedRestore\\(\\)").findAll(source).count() - 1)
+        val initialize = source.substringAfter("fun initialize(context: Context)").substringBefore("private fun recoverFromStorageError")
+        assertTrue(initialize.contains("recoverInterruptedRestore()"))
+    }
+
+    @Test
+    fun theReleasedMarkerIsTheSameOneThatBlocksReadsAndWrites() {
+        val source = managerSource()
+        // stableRead and writeAllowed both wait on the marker, so clearing exactly this key is what unblocks them.
+        val stableRead = source.substringAfter("private inline fun <T> stableRead(").substringBefore("private fun writeAllowed()")
+        assertTrue(stableRead.contains("restoreMarkerSet()"))
+        val writeAllowed = source.substringAfter("private fun writeAllowed():").substringBefore("private fun ensureWriteAllowed()")
+        assertTrue(writeAllowed.contains("restoreMarkerSet()"))
+        val release = source.substringAfter("private fun releaseRestoreJournal()").substringBefore("\n    /**")
+        assertTrue(release.contains("KEY_RESTORE_ACTIVE, false"))
+    }
+
+    @Test
     fun releasingTheJournalOnlyClearsTheMarkerAndTheSnapshotPointer() {
         val source = managerSource()
         val release = source.substringAfter("private fun releaseRestoreJournal()").substringBefore("}").trimEnd()
