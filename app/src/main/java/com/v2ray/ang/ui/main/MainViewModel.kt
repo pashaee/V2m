@@ -650,7 +650,13 @@ class MainViewModel(
         val groupId = uiState.value.selectedGroupId
         selectedGroupLoadJob?.cancel()
         selectedGroupLoadJob = viewModelScope.launch(ioDispatcher) {
-            updateGroupUi(groupId, loadGroup(groupId, forceRefresh = true))
+            try {
+                updateGroupUi(groupId, loadGroup(groupId, forceRefresh = true))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                LogUtil.e(AppConfig.TAG, "Failed to reload the server list", error)
+            }
         }
     }
 
@@ -686,7 +692,13 @@ class MainViewModel(
     }
 
     fun updateSelectedGuid(guid: String) {
-        dataSource.setSelectServer(guid)
+        try {
+            dataSource.setSelectServer(guid)
+        } catch (e: Exception) {
+            LogUtil.e(AppConfig.TAG, "Failed to persist the selected server", e)
+            toastError(R.string.toast_failure)
+            return
+        }
         _uiState.update { it.copy(selectedGuid = guid) }
     }
 
@@ -700,9 +712,16 @@ class MainViewModel(
             return
         }
         viewModelScope.launch(ioDispatcher) {
-            dataSource.removeServer(guid)
-            cacheMutex.withLock { groupDataCache.clear() }
-            setupGroupTab(forceRefresh = true).join()
+            try {
+                dataSource.removeServer(guid)
+                cacheMutex.withLock { groupDataCache.clear() }
+                setupGroupTab(forceRefresh = true).join()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                LogUtil.e(AppConfig.TAG, "Failed to remove the server", error)
+                toastError(R.string.toast_failure)
+            }
         }
     }
 
