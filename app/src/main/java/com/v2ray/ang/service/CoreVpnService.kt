@@ -64,6 +64,14 @@ class CoreVpnService : VpnService(), ServiceControl {
     /** Coroutine-safe replacement for the previous `AtomicBoolean` start lock. */
     private val startLock = Mutex()
 
+    /**
+     * Owner token of the current [startLock] holder (BUG-014). `Mutex` is owner-based: the lock may only be
+     * released with the same token it was taken with, so the stale-lock cleanup on the main thread needs the
+     * holder's token and the worker's `finally` must skip the unlock once that cleanup already ran.
+     */
+    @Volatile
+    private var startLockOwner: Any? = null
+
     /** Elapsed-realtime stamp of the current lock holder, used to recover from a stale lock. */
     @Volatile
     private var startLockAcquiredElapsed = 0L
@@ -115,13 +123,16 @@ class CoreVpnService : VpnService(), ServiceControl {
             // The system restarted a VPN that never finished starting: drop the stale lock.
             LogUtil.w(AppConfig.TAG, "StartCore-VPN: Clearing stale start lock")
             startLockAcquiredElapsed = 0L
-            startLock.unlock()
+            val staleOwner = startLockOwner
+            if (staleOwner != null && startLock.holdsLock(staleOwner)) startLock.unlock(staleOwner)
         }
 
-        if (!startLock.tryLock()) {
+        val lockOwner = Any()
+        if (!startLock.tryLock(lockOwner)) {
             LogUtil.w(AppConfig.TAG, "StartCore-VPN: Start already in progress")
             return if (isRunning) START_STICKY else START_NOT_STICKY
         }
+        startLockOwner = lockOwner
         startLockAcquiredElapsed = now
 
         LogUtil.i(AppConfig.TAG, "StartCore-VPN: Service command received, systemVpnStart=$isSystemVpnStart")
@@ -149,7 +160,11 @@ class CoreVpnService : VpnService(), ServiceControl {
                 stopAllService(isForced = false)
             } finally {
                 startLockAcquiredElapsed = 0L
-                startLock.unlock()
+                // Only the holder may release: a stale-lock cleanup may already have released this token.
+                if (startLock.holdsLock(lockOwner)) {
+                    startLockOwner = null
+                    startLock.unlock(lockOwner)
+                }
             }
         }
 
