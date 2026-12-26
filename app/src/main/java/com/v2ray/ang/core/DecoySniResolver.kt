@@ -328,6 +328,37 @@ internal object DecoyDnsWire {
         return if (addressOnly) DecoySniResolver.Reply.AddressOnly else DecoySniResolver.Reply.Failed
     }
 
+    /**
+     * True when [bytes] is a response to [expectedId] whose answer section carries a CNAME record (type 5).
+     *
+     * V2-DNS-001: a CNAME chain in an answer from an Iranian resolver is a reference/redirect answer. It needs
+     * a second resolver to confirm the address before it may be pinned. Kept as a new, read-only helper so the
+     * existing [parseReply] signature is untouched.
+     */
+    fun replyHasCnameChain(bytes: ByteArray?, expectedId: Int): Boolean {
+        if (bytes == null || bytes.size < HEADER_SIZE) return false
+        if (u16(bytes, 0) != expectedId) return false
+        val flags = u16(bytes, 2)
+        if (flags and 0x8000 == 0) return false
+        var offset = HEADER_SIZE
+        repeat(u16(bytes, 4)) {
+            offset = readName(bytes, offset)?.second ?: return false
+            if (offset + 4 > bytes.size) return false
+            offset += 4
+        }
+        repeat(u16(bytes, 6)) {
+            offset = readName(bytes, offset)?.second ?: return false
+            if (offset + 10 > bytes.size) return false
+            val type = u16(bytes, offset)
+            val dataLength = u16(bytes, offset + 8)
+            val dataStart = offset + 10
+            if (dataStart + dataLength > bytes.size) return false
+            if (type == TYPE_CNAME) return true
+            offset = dataStart + dataLength
+        }
+        return false
+    }
+
     /** Reads one (possibly compressed) name; returns the name and the offset just past it in the original stream. */
     private fun readName(bytes: ByteArray, start: Int): Pair<String, Int>? {
         val builder = StringBuilder()

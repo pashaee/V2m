@@ -113,11 +113,12 @@ class BootstrapDnsTest {
         assertTrue(vpnService.contains("BootstrapDns.socketProtector = null"))
         // And the lookup is wired into the bounded resolver before the system resolver.
         val httpUtil = source("app/src/main/java/com/v2ray/ang/util/HttpUtil.kt")
-        val task = httpUtil.substringAfter("val task = dnsExecutor.submit<List<String>?> {")
-        assertTrue(task.contains("BootstrapDns.lookup(host, ipv6Preferred, timeoutMs * 2 / 3)"))
+        val task = httpUtil.substringAfter("val task = dnsExecutor.submit<DnsBootstrapPolicy.Resolution?> {")
+        // V2-DNS-001: the domestic call now also carries the provenance of the answer (G2).
+        assertTrue(task.contains("BootstrapDns.resolve(host, ipv6Preferred, DnsBootstrapPolicy.domesticBudget(timeoutMs))"))
         assertTrue(
             "the domestic resolver must be tried before the system resolver",
-            task.indexOf("BootstrapDns.lookup") < task.indexOf("InetAddress.getAllByName(host)"),
+            task.indexOf("BootstrapDns.resolve") < task.indexOf("InetAddress.getAllByName(host)"),
         )
     }
 }

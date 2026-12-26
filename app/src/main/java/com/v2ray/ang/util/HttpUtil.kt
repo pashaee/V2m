@@ -4,6 +4,7 @@ import com.v2ray.ang.AppConfig
 import com.v2ray.ang.AppConfig.LOOPBACK
 import com.v2ray.ang.BuildConfig
 import com.v2ray.ang.core.BootstrapDns
+import com.v2ray.ang.core.DnsBootstrapPolicy
 import com.v2ray.ang.dto.UrlContentRequest
 import okhttp3.Credentials
 import okhttp3.OkHttpClient
@@ -39,7 +40,7 @@ object HttpUtil {
         Thread(runnable, "dns-resolver").apply { isDaemon = true }
     }
 
-    private data class CachedResolution(val ips: List<String>, val timestamp: Long)
+    private data class CachedResolution(val ips: List<String>, val trusted: Boolean, val timestamp: Long)
 
     private val dnsCache = ConcurrentHashMap<String, CachedResolution>()
 
@@ -136,7 +137,21 @@ object HttpUtil {
         host: String,
         ipv6Preferred: Boolean = false,
         timeoutMs: Long = DNS_TIMEOUT_MS,
-    ): List<String>? {
+    ): List<String>? = resolveHost(host, ipv6Preferred, timeoutMs)?.ips
+
+    /**
+     * Same bounded lookup as [resolveHostToIP], but keeps the provenance of the answer (V2-DNS-001 / G2).
+     *
+     * `trusted = true` only for an answer the domestic bootstrap cross-validated. The system resolver fallback
+     * (`InetAddress.getAllByName`) is returned as `trusted = false`: it is good enough to dial this build, but it
+     * must not become a 24 h pin or a `dns.hosts` entry, otherwise a poisoned platform answer would survive the
+     * very anti-poisoning this path exists for.
+     */
+    internal fun resolveHost(
+        host: String,
+        ipv6Preferred: Boolean = false,
+        timeoutMs: Long = DNS_TIMEOUT_MS,
+    ): DnsBootstrapPolicy.Resolution? {
         // If it's already an IP address, return it as a list
         if (Utils.isPureIpAddress(host)) {
             return null
@@ -146,16 +161,17 @@ object HttpUtil {
         val cached = dnsCache[cacheKey]
         val now = System.currentTimeMillis()
         if (cached != null && now - cached.timestamp < DNS_CACHE_TTL_MS) {
-            return cached.ips
+            return DnsBootstrapPolicy.Resolution(cached.ips, cached.trusted)
         }
 
-        val task = dnsExecutor.submit<List<String>?> {
+        val task = dnsExecutor.submit<DnsBootstrapPolicy.Resolution?> {
             // DNS-003: a carrier resolver that is slow or poisoned is the common failure on Iranian networks, so
-            // the fixed domestic resolvers are tried first (2/3 of the budget) and the system resolver stays as
-            // the fallback with the remaining third.
-            val domestic = runCatching { BootstrapDns.lookup(host, ipv6Preferred, timeoutMs * 2 / 3) }
-                .getOrDefault(emptyList())
-            if (domestic.isNotEmpty()) return@submit domestic
+            // the fixed domestic resolvers are tried first and the system resolver stays as the fallback with
+            // the remaining share of the budget (see DnsBootstrapPolicy.domesticBudget).
+            val domestic = runCatching {
+                BootstrapDns.resolve(host, ipv6Preferred, DnsBootstrapPolicy.domesticBudget(timeoutMs))
+            }.getOrNull()
+            if (domestic != null && domestic.ips.isNotEmpty()) return@submit domestic
             val addresses = InetAddress.getAllByName(host)
             if (addresses.isEmpty()) {
                 return@submit null
@@ -168,34 +184,39 @@ object HttpUtil {
                 addresses.sortedWith(compareBy { it is Inet6Address })
             }
 
-            sortedAddresses.mapNotNull { it.hostAddress }
+            // V2-DNS-001 (G2): a system-resolver answer is dialable but never trusted, so it is never pinned.
+            DnsBootstrapPolicy.Resolution(sortedAddresses.mapNotNull { it.hostAddress }, trusted = false)
         }
 
-        val ipList = when (val outcome = awaitFuture(timeoutMs, task)) {
+        val resolution = when (val outcome = awaitFuture(timeoutMs, task)) {
             is Await.Value -> outcome.value
             Await.Timeout -> {
                 // The lookup is cancelled by awaitFuture; the stale-but-real answer (if any) is better than none.
                 // Note: cancel ends the caller's wait, not necessarily the resolver's background work.
                 LogUtil.w(AppConfig.TAG, "DNS resolution timed out for $host after ${timeoutMs}ms")
-                return cached?.ips
+                return cached?.let { DnsBootstrapPolicy.Resolution(it.ips, it.trusted) }
             }
 
             is Await.Failure -> {
                 LogUtil.e(AppConfig.TAG, "Failed to resolve host to IP", outcome.error)
-                return cached?.ips
+                return cached?.let { DnsBootstrapPolicy.Resolution(it.ips, it.trusted) }
             }
         }
 
+        val ipList = resolution?.ips
         if (ipList.isNullOrEmpty()) {
             return null
         }
 
-        LogUtil.i(AppConfig.TAG, "Resolved IPs for $host: ${ipList.joinToString()}")
-        dnsCache[cacheKey] = CachedResolution(ipList, now)
+        LogUtil.i(
+            AppConfig.TAG,
+            "Resolved IPs for $host: ${ipList.joinToString()} (trusted=${resolution.trusted})"
+        )
+        dnsCache[cacheKey] = CachedResolution(ipList, resolution.trusted, now)
         if (dnsCache.size > DNS_CACHE_MAX_ENTRIES) {
             dnsCache.clear()
         }
-        return ipList
+        return resolution
     }
 
 

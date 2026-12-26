@@ -64,6 +64,73 @@ internal object DnsBootstrapPolicy {
     fun validPins(ips: List<String>?): List<String> =
         ips.orEmpty().map { it.trim() }.filter { it.isNotEmpty() && !isBogon(it) }.distinct()
 
+    /** Answer from one bootstrap resolver after bogon filtering (V2-DNS-001). */
+    data class ResolverAnswer(
+        val server: String,
+        val ips: List<String>,
+        /** True when the wire reply carried a CNAME chain (a reference/redirect answer). */
+        val hadCnameChain: Boolean = false,
+    )
+
+    /**
+     * Outcome of an app-side bootstrap lookup together with its provenance (V2-DNS-001 / G2).
+     *
+     * [trusted] is true only for an answer that passed [crossValidate]. An untrusted answer may be dialled for
+     * the build that resolved it, but it must never be pinned for 24 h or written into `dns.hosts`.
+     */
+    data class Resolution(val ips: List<String>, val trusted: Boolean)
+
+    /**
+     * Share of one lookup's timeout the domestic bootstrap path may spend; the rest stays for the system
+     * resolver fallback in `HttpUtil`. Kept as a factor so the budget arithmetic lives in one place.
+     */
+    const val DOMESTIC_BUDGET_NUM = 2
+    const val DOMESTIC_BUDGET_DEN = 3
+
+    /** How long [BootstrapDns] may spend on one host when the whole lookup is bounded by [timeoutMs]. */
+    fun domesticBudget(timeoutMs: Long): Long = timeoutMs * DOMESTIC_BUDGET_NUM / DOMESTIC_BUDGET_DEN
+
+    private fun cleaned(answers: List<ResolverAnswer>): List<ResolverAnswer> =
+        answers.map { it.copy(ips = validPins(it.ips)) }.filter { it.ips.isNotEmpty() }
+
+    /**
+     * True when two independent resolvers already returned a common address, so a racing round can stop
+     * early instead of waiting out its whole window (V2-DNS-001).
+     */
+    fun hasAgreement(answers: List<ResolverAnswer>): Boolean {
+        val list = cleaned(answers)
+        for (i in list.indices) for (j in i + 1 until list.size) {
+            if (list[i].server == list[j].server) continue
+            if (list[i].ips.any { it in list[j].ips }) return true
+        }
+        return false
+    }
+
+    /**
+     * Cross-validates answers from independent resolvers (extends ME-03 beyond bogon).
+     * Accept an IP only when two independent resolvers agree, or when it is the sole
+     * available answer and carries no CNAME chain.
+     */
+    fun crossValidate(answers: List<ResolverAnswer>): List<String> {
+        val list = cleaned(answers)
+        if (list.size < 2) {
+            return list.filter { !it.hadCnameChain }.flatMap { it.ips }.distinct()
+        }
+        val accepted = mutableSetOf<String>()
+        for (i in list.indices) for (j in list.indices) {
+            if (i == j || list[i].server == list[j].server) continue
+            accepted += list[i].ips intersect list[j].ips
+        }
+        return accepted.toList()
+    }
+
+    /**
+     * Addresses that may be dialled when [crossValidate] accepted nothing: every non-bogon answer, a CNAME
+     * chain included (V2-DNS-001 / G3). They are returned for this build only and are never pinned.
+     */
+    fun dialableAddresses(answers: List<ResolverAnswer>): List<String> =
+        cleaned(answers).flatMap { it.ips }.distinct()
+
     /**
      * Drops resolver hostnames the built config pins through `dns.hosts` (DNS-001).
      *

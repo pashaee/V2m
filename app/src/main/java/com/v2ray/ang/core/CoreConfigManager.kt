@@ -1419,7 +1419,10 @@ object CoreConfigManager {
             budgetMs = DnsBootstrapPolicy.DEFAULT_LOOKUP_BUDGET_MS,
             perLookupMs = HttpUtil.DNS_TIMEOUT_MS,
         ) { host, timeoutMs ->
-            HttpUtil.resolveHostToIP(host, preferIpv6, timeoutMs)
+            // V2-DNS-001 (G2): only a cross-validated answer may be pinned into `dns.hosts`. An answer that
+            // came from the platform resolver is dialable for this build only and is reported unresolved.
+            val resolution = HttpUtil.resolveHost(host, preferIpv6, timeoutMs)
+            if (resolution?.trusted == true) resolution.ips else null
         }
         // These hosts are pinned through `dns.hosts` by buildDnsHostsFromRoutingRules, so a failed app-side
         // lookup must not disable the local DNS hijack for them.
@@ -1444,24 +1447,38 @@ object CoreConfigManager {
         // belongs to the previous network and must not be persisted as a fresh pin (the current build may still use
         // it, but it will be revalidated on the next one).
         val generationAtStart = DnsPinStore.currentGeneration()
-        val raw = HttpUtil.resolveHostToIP(domain, preferIpv6)
-        val validated = if (isLocalDomain(domain)) {
-            raw.orEmpty()
+        val resolution = HttpUtil.resolveHost(domain, preferIpv6)
+        val local = isLocalDomain(domain)
+        val validated = if (local) {
+            resolution?.ips.orEmpty()
         } else {
-            DnsBootstrapPolicy.validPins(raw)
+            DnsBootstrapPolicy.validPins(resolution?.ips)
         }
+        // V2-DNS-001 / G2: only a cross-validated answer may be pinned for the 24 h TTL. An answer that came
+        // from the platform resolver (trusted = false) is still returned so this build can dial it, but it is
+        // never persisted: a poisoned system answer must not outlive the network it was learned on.
+        val pinAllowed = local || resolution?.trusted == true
 
         if (validated.isNotEmpty()) {
-            val stored = runCatching {
-                DnsPinStore.saveIfFresh(
-                    networkKey = networkKey,
-                    host = domain,
-                    ips = validated,
-                    now = System.currentTimeMillis(),
-                    lookupGeneration = generationAtStart,
+            val stored = if (pinAllowed) {
+                runCatching {
+                    DnsPinStore.saveIfFresh(
+                        networkKey = networkKey,
+                        host = domain,
+                        ips = validated,
+                        now = System.currentTimeMillis(),
+                        lookupGeneration = generationAtStart,
+                    )
+                }.getOrElse { false }
+            } else {
+                false
+            }
+            if (!pinAllowed) {
+                LogUtil.w(
+                    AppConfig.TAG,
+                    "Address for '$domain' was not cross-validated; used for this build only (not pinned)"
                 )
-            }.getOrElse { false }
-            if (!stored) {
+            } else if (!stored) {
                 LogUtil.w(
                     AppConfig.TAG,
                     "Address for '$domain' arrived after a network change; not cached (it will be revalidated)"

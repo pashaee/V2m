@@ -25,7 +25,7 @@ internal object BootstrapDns {
     private const val PORT = 53
 
     /** One racing window: how long a single tier may take before the next tier is tried. */
-    private const val ROUND_MS = 400L
+    internal const val ROUND_MS = 400L
 
     /**
      * Keeps a bootstrap socket out of the VPN (DNS-003): a socket that enters the TUN would be answered by the
@@ -56,46 +56,104 @@ internal object BootstrapDns {
         ipv6Preferred: Boolean,
         budgetMs: Long,
         tiers: List<List<String>> = AppConfig.DNS_BOOTSTRAP_TIERS,
-    ): List<String> {
-        if (!isEligible(host) || tiers.isEmpty()) return emptyList()
+    ): List<String> = resolve(host, ipv6Preferred, budgetMs, tiers).ips
+
+    /**
+     * [lookup] that also keeps the provenance of the answer (V2-DNS-001 / G2).
+     *
+     * Every answer is tagged with the resolver that produced it, so [DnsBootstrapPolicy.crossValidate] can
+     * require two independent resolvers to agree. An answer that fails cross-validation (for example a single
+     * resolver's CNAME chain) is still returned — the dial needs it — but with `trusted = false`, and only a
+     * trusted answer may be pinned for 24 h.
+     */
+    fun resolve(
+        host: String,
+        ipv6Preferred: Boolean,
+        budgetMs: Long,
+        tiers: List<List<String>> = AppConfig.DNS_BOOTSTRAP_TIERS,
+    ): DnsBootstrapPolicy.Resolution {
+        if (!isEligible(host) || tiers.isEmpty()) return DnsBootstrapPolicy.Resolution(emptyList(), false)
         val deadline = System.nanoTime() + budgetMs * 1_000_000L
-        val v6 = if (ipv6Preferred) race(tiers.first(), host, DecoyDnsWire.TYPE_AAAA, deadline) else emptyList()
-        return (v6 + lookupV4(host, tiers, deadline)).distinct()
+        val v6Answers = if (ipv6Preferred) race(tiers.first(), host, DecoyDnsWire.TYPE_AAAA, deadline) else emptyList()
+        val v4Answers = collectV4(host, tiers, deadline)
+        val trusted = (
+            DnsBootstrapPolicy.crossValidate(v6Answers) + DnsBootstrapPolicy.crossValidate(v4Answers)
+            ).distinct()
+        if (trusted.isNotEmpty()) return DnsBootstrapPolicy.Resolution(trusted, trusted = true)
+        // What reaches here is a CNAME chain no second resolver confirmed: dialable for this build, never pinned.
+        val dialable = (
+            DnsBootstrapPolicy.dialableAddresses(v6Answers) + DnsBootstrapPolicy.dialableAddresses(v4Answers)
+            ).distinct()
+        return DnsBootstrapPolicy.Resolution(dialable, trusted = false)
     }
 
     private fun left(deadline: Long) = (deadline - System.nanoTime()) / 1_000_000L
 
-    private fun lookupV4(host: String, tiers: List<List<String>>, deadline: Long): List<String> {
+    /**
+     * Runs the tiers in order and keeps every answer with its server (V2-DNS-001).
+     *
+     * A round stops as soon as two independent resolvers agree ([DnsBootstrapPolicy.hasAgreement]), so
+     * cross-validation does not cost a full window per tier once an answer is confirmed. TCP is only tried when
+     * UDP produced no usable address at all.
+     */
+    private fun collectV4(
+        host: String,
+        tiers: List<List<String>>,
+        deadline: Long,
+    ): List<DnsBootstrapPolicy.ResolverAnswer> {
+        val answers = mutableListOf<DnsBootstrapPolicy.ResolverAnswer>()
         for (tier in tiers) {
-            val answer = race(tier, host, DecoyDnsWire.TYPE_A, deadline)
-            if (answer.isNotEmpty()) return answer
+            if (left(deadline) <= 0L) break
+            answers += race(tier, host, DecoyDnsWire.TYPE_A, deadline)
+            if (DnsBootstrapPolicy.hasAgreement(answers)) break
         }
-        // UDP was blocked or answered with something unusable: give TCP a bounded chance on the first tier.
-        for (server in tiers.first()) {
-            val wait = minOf(ROUND_MS, left(deadline))
-            if (wait <= 0L) break
-            val answer = runCatching { tcp(server, host, wait.toInt()) }.getOrDefault(emptyList())
-            if (answer.isNotEmpty()) return answer
+        if (answers.none { it.ips.isNotEmpty() }) {
+            // UDP was blocked or answered with something unusable: give TCP a bounded chance on the first tier.
+            for (server in tiers.first()) {
+                val wait = minOf(ROUND_MS, left(deadline))
+                if (wait <= 0L) break
+                val answer = runCatching { tcp(server, host, wait.toInt()) }.getOrNull() ?: continue
+                answers += answer
+                if (DnsBootstrapPolicy.hasAgreement(answers)) break
+            }
         }
-        return emptyList()
+        return answers
     }
 
-    private fun race(servers: List<String>, host: String, type: Int, deadline: Long): List<String> {
+
+    /**
+     * Sends the query to every server of one tier and collects every reply inside the window.
+     *
+     * Each reply is attributed to the resolver it came from (`packet.address`) and marked with whether its
+     * answer section carried a CNAME chain, so [DnsBootstrapPolicy.crossValidate] sees real server identity
+     * instead of a first-answer-wins list.
+     */
+    private fun race(
+        servers: List<String>,
+        host: String,
+        type: Int,
+        deadline: Long,
+    ): List<DnsBootstrapPolicy.ResolverAnswer> {
         val window = minOf(ROUND_MS, left(deadline))
-        if (window <= 0L) return emptyList()
+        if (window <= 0L || servers.isEmpty()) return emptyList()
         return runCatching {
             DatagramSocket().use { socket ->
                 val id = Random.nextInt(0, 65536)
                 val query = DecoyDnsWire.encodeQuery(id, host, type)
-                val targets = servers.map { InetAddress.getByName(it) }
+                val targets = linkedMapOf<InetAddress, String>()
+                servers.forEach { server ->
+                    runCatching { InetAddress.getByName(server) }.getOrNull()?.let { targets[it] = server }
+                }
+                if (targets.isEmpty()) return@use emptyList()
                 // Bind first so the socket owns a descriptor that can be protected before the first packet.
                 runCatching { socket.bind(InetSocketAddress(0)) }
                 protect(socket)
-                targets.forEach { runCatching { socket.send(DatagramPacket(query, query.size, it, PORT)) } }
+                targets.keys.forEach { runCatching { socket.send(DatagramPacket(query, query.size, it, PORT)) } }
                 val end = System.nanoTime() + window * 1_000_000L
                 val buffer = ByteArray(1232)
-                var result = emptyList<String>()
-                while (result.isEmpty() && left(end) > 0L) {
+                val answers = mutableListOf<DnsBootstrapPolicy.ResolverAnswer>()
+                val answered = mutableSetOf<InetAddress>()
+                while (answered.size < targets.size && left(end) > 0L) {
                     socket.soTimeout = left(end).toInt().coerceAtLeast(1)
                     val packet = DatagramPacket(buffer, buffer.size)
                     try {
@@ -103,16 +161,27 @@ internal object BootstrapDns {
                     } catch (_: SocketTimeoutException) {
                         break
                     }
-                    if (packet.port == PORT && packet.address in targets) {
-                        result = DnsBootstrapPolicy.validPins(parseAddresses(buffer.copyOf(packet.length), id, type))
-                    }
+                    if (packet.port != PORT) continue
+                    val server = targets[packet.address] ?: continue
+                    if (!answered.add(packet.address)) continue
+                    val reply = buffer.copyOf(packet.length)
+                    answers += DnsBootstrapPolicy.ResolverAnswer(
+                        server = server,
+                        ips = parseAddresses(reply, id, type),
+                        hadCnameChain = DecoyDnsWire.replyHasCnameChain(reply, id),
+                    )
+                    if (DnsBootstrapPolicy.hasAgreement(answers)) break
                 }
-                result
+                answers
             }
         }.getOrDefault(emptyList())
     }
 
-    private fun tcp(server: String, host: String, timeoutMs: Int): List<String> = Socket().use { socket ->
+    private fun tcp(
+        server: String,
+        host: String,
+        timeoutMs: Int,
+    ): DnsBootstrapPolicy.ResolverAnswer? = Socket().use { socket ->
         runCatching { socket.bind(InetSocketAddress(0)) }
         protect(socket)
         socket.connect(InetSocketAddress(server, PORT), timeoutMs)
@@ -123,7 +192,11 @@ internal object BootstrapDns {
         val input = DataInputStream(socket.getInputStream())
         val reply = ByteArray(input.readUnsignedShort())
         input.readFully(reply)
-        DnsBootstrapPolicy.validPins(parseAddresses(reply, id, DecoyDnsWire.TYPE_A))
+        DnsBootstrapPolicy.ResolverAnswer(
+            server = server,
+            ips = parseAddresses(reply, id, DecoyDnsWire.TYPE_A),
+            hadCnameChain = DecoyDnsWire.replyHasCnameChain(reply, id),
+        )
     }
 
     /**
