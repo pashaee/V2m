@@ -46,6 +46,7 @@ import libv2ray.CoreController
 import libv2ray.ProcessFinder
 import java.net.InetSocketAddress
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
@@ -69,6 +70,13 @@ object CoreServiceManager {
 
     /** Explicit lifecycle + generation counter (see [LifecycleGate]). */
     private val lifecycle = LifecycleGate()
+
+    /**
+     * User-issued STOP/RESTART commands. The lifecycle generation also moves on the internal stop that a
+     * restart performs itself, so it cannot tell a queued restart apart from a newer user request; this
+     * counter only moves when the user asks for something.
+     */
+    private val userCommand = AtomicLong()
 
     private val isReceiverRegistered = AtomicBoolean(false)
     private val isStopping = AtomicBoolean(false)
@@ -844,6 +852,8 @@ object CoreServiceManager {
 
                 AppConfig.MSG_STATE_STOP -> {
                     LogUtil.i(AppConfig.TAG, "StartCore-Manager: Stop service")
+                    // A newer user command cancels a queued restart.
+                    userCommand.incrementAndGet()
                     // Bumps the generation: a queued restart sees this and does not start the tunnel again.
                     lifecycle.beginStop()
                     control.stopService()
@@ -853,16 +863,19 @@ object CoreServiceManager {
                     LogUtil.i(AppConfig.TAG, "StartCore-Manager: Restart service")
                     if (isOrderedBroadcast) resultCode = Activity.RESULT_OK
 
-                    // Capture the generation *before* stopping: if the user presses stop (or another restart
-                    // arrives) while we wait, the queued start is cancelled instead of overriding the user.
-                    val restartGeneration = lifecycle.beginStop()
+                    // Capture the user command token *before* stopping: if the user presses stop (or another
+                    // restart arrives) while we wait, the queued start is cancelled instead of overriding the
+                    // user. The stop this restart performs itself must not cancel its own start, which is why
+                    // the token is [userCommand] and not the lifecycle generation.
+                    val restartToken = userCommand.incrementAndGet()
+                    lifecycle.beginStop()
                     val appContext = control.getService().applicationContext
                     val pendingResult = goAsync()
                     managerScope.launch(Dispatchers.Default) {
                         try {
                             control.stopService()
                             delay(500L)
-                            if (!lifecycle.isRestartStillWanted(restartGeneration)) {
+                            if (restartToken != userCommand.get()) {
                                 LogUtil.i(
                                     AppConfig.TAG,
                                     "StartCore-Manager: restart cancelled by a newer request"
