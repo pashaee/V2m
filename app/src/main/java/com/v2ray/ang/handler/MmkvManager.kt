@@ -207,11 +207,21 @@ object MmkvManager {
                 dir?.deleteRecursively()
                 Log.w(TAG, "MMKV restore journal recovered from the previous process")
             } else {
-                Log.e(TAG, "MMKV restore journal exists but its snapshot is missing or unreadable")
+                // Without releasing the journal every read waits RESTORE_WAIT_MS and every write is refused forever.
+                Log.e(TAG, "MMKV restore journal exists but its snapshot is missing or unreadable; releasing the journal")
+                releaseRestoreJournal()
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to recover an interrupted MMKV restore", e)
+            releaseRestoreJournal()
         }
+    }
+
+    private fun releaseRestoreJournal() {
+        runCatching {
+            mainStorage.encode(KEY_RESTORE_ACTIVE, false)
+            mainStorage.remove(KEY_RESTORE_SNAPSHOT)
+        }.onFailure { Log.e(TAG, "Failed to release the MMKV restore journal", it) }
     }
 
     /**
