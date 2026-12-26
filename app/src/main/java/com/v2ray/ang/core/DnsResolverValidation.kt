@@ -1,5 +1,6 @@
 package com.v2ray.ang.core
 
+import com.v2ray.ang.AppConfig
 import com.v2ray.ang.util.Utils
 
 /**
@@ -69,4 +70,34 @@ internal object DnsResolverValidation {
 
     fun split(raw: String?): List<String> =
         raw.orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }
+
+    /**
+     * Drops AliDNS entries (V2-DNS-005): `223.5.5.5` is unreachable from Iran, so an entry the user picked
+     * before is silently removed and the caller's existing fallback (`DNS_PROXY`) takes over.
+     *
+     * The comparison is on the **host** of the entry, not on the raw string, so a URL whose path or query merely
+     * contains "alidns" is a different resolver and stays untouched. [AppConfig.DNS_ALIDNS_ADDRESSES] is kept for
+     * source compatibility only and is no longer used by any active path.
+     */
+    fun withoutAliDns(entries: List<String>): List<String> =
+        entries.filterNot { hostKey(it) == AppConfig.DNS_ALIDNS_DOMAIN }
+
+    /** Lowercase host of an entry (the authority of a URL or a bare `host:port`), without a trailing dot. */
+    private fun hostKey(entry: String): String? {
+        val value = entry.trim()
+        if (value.isEmpty()) return null
+        val rest = if (value.contains("://")) value.substringAfter("://") else value
+        val authority = rest
+            .substringBefore('/')
+            .substringBefore('?')
+            .substringBefore('#')
+            .substringAfterLast('@')
+        if (authority.isEmpty()) return null
+        val host = if (authority.startsWith("[")) {
+            authority.substringAfter('[').substringBefore(']')
+        } else {
+            authority.substringBefore(':')
+        }
+        return host.trim().trimEnd('.').lowercase().takeIf { it.isNotEmpty() }
+    }
 }

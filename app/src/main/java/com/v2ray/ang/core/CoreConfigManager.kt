@@ -1367,7 +1367,8 @@ object CoreConfigManager {
         }
 
         hosts[AppConfig.GOOGLEAPIS_CN_DOMAIN] = AppConfig.GOOGLEAPIS_COM_DOMAIN
-        hosts[AppConfig.DNS_ALIDNS_DOMAIN] = AppConfig.DNS_ALIDNS_ADDRESSES
+        // V2-DNS-005: AliDNS is unreachable from Iran, so its host is no longer pinned in the stable phase
+        // (the AliDNS address list stays in AppConfig for source compatibility only).
         hosts[AppConfig.DNS_CISCO_SSE_DOMAIN] = AppConfig.DNS_CISCO_SSE_ADDRESSES
         hosts[AppConfig.DNS_CISCO_UMBRELLA_DOMAIN] = AppConfig.DNS_CISCO_UMBRELLA_ADDRESSES
         hosts[AppConfig.DNS_CLOUDFLARE_ONE_DOMAIN] = AppConfig.DNS_CLOUDFLARE_ONE_ADDRESSES
@@ -1428,8 +1429,10 @@ object CoreConfigManager {
         }
         // These hosts are pinned through `dns.hosts` by buildDnsHostsFromRoutingRules, so a failed app-side
         // lookup must not disable the local DNS hijack for them.
+        // V2-DNS-005: AliDNS is unusable from Iran; dropped from the always-pinned set and from the stable-phase
+        // host map, and the user's resolver entry is filtered by host in SettingsManager.
         val staticHosts = setOf(
-            AppConfig.DNS_ALIDNS_DOMAIN, AppConfig.DNS_CISCO_SSE_DOMAIN, AppConfig.DNS_CISCO_UMBRELLA_DOMAIN,
+            AppConfig.DNS_CISCO_SSE_DOMAIN, AppConfig.DNS_CISCO_UMBRELLA_DOMAIN,
             AppConfig.DNS_CLOUDFLARE_ONE_DOMAIN, AppConfig.DNS_CLOUDFLARE_ONEDOT_DNS_DOMAIN,
             AppConfig.DNS_CLOUDFLARE_DNS_COM_DOMAIN, AppConfig.DNS_CLOUDFLARE_DNS_DOMAIN,
             AppConfig.DNS_CLOUDFLARE_WARP_DOMAIN, AppConfig.DNS_DNSPOD_DOH_DOMAIN, AppConfig.DNS_DNSPOD_DOT_DOMAIN,

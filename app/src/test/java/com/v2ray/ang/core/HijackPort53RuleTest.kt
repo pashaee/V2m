@@ -57,9 +57,10 @@ class HijackPort53RuleTest {
             .map { it.groupValues[1] }
             .toList()
         assertEquals(
-            "the static list must contain exactly the 14 resolver hosts of AppConfig",
+            "the static list must contain exactly the 13 remaining resolver hosts of AppConfig",
             listOf(
-                "DNS_ALIDNS_DOMAIN", "DNS_CISCO_SSE_DOMAIN", "DNS_CISCO_UMBRELLA_DOMAIN",
+                // V2-DNS-005: DNS_ALIDNS_DOMAIN is no longer pinned (223.5.5.5 is unreachable from Iran).
+                "DNS_CISCO_SSE_DOMAIN", "DNS_CISCO_UMBRELLA_DOMAIN",
                 "DNS_CLOUDFLARE_ONE_DOMAIN", "DNS_CLOUDFLARE_ONEDOT_DNS_DOMAIN",
                 "DNS_CLOUDFLARE_DNS_COM_DOMAIN", "DNS_CLOUDFLARE_DNS_DOMAIN",
                 "DNS_CLOUDFLARE_WARP_DOMAIN", "DNS_DNSPOD_DOH_DOMAIN", "DNS_DNSPOD_DOT_DOMAIN",

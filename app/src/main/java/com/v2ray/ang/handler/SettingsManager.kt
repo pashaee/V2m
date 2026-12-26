@@ -12,6 +12,7 @@ import com.v2ray.ang.AppConfig.GEOSITE_PRIVATE
 import com.v2ray.ang.AppConfig.TAG_DIRECT
 import com.v2ray.ang.AppConfig.VPN
 import com.v2ray.ang.core.DefaultRulesets
+import com.v2ray.ang.core.DnsResolverValidation
 import com.v2ray.ang.core.InboundPolicy
 import com.v2ray.ang.core.KeepAlivePolicy
 import com.v2ray.ang.core.SettingsDefaults
@@ -408,7 +409,10 @@ object SettingsManager {
     fun getRemoteDnsServers(): List<String> {
         val remoteDns =
             MmkvManager.decodeSettingsString(AppConfig.PREF_REMOTE_DNS) ?: AppConfig.DNS_PROXY
-        val ret = remoteDns.split(",").filter { Utils.isPureIpAddress(it) || Utils.isCoreDNSAddress(it) }
+        // V2-DNS-005: AliDNS (223.5.5.5) is unreachable from Iran, so an entry that points at its host is dropped
+        // by host before the syntax filter. When nothing usable is left the DNS_PROXY fallback below applies.
+        val ret = DnsResolverValidation.withoutAliDns(remoteDns.split(","))
+            .filter { Utils.isPureIpAddress(it) || Utils.isCoreDNSAddress(it) }
         if (ret.isEmpty()) {
             return listOf(AppConfig.DNS_PROXY)
         }
