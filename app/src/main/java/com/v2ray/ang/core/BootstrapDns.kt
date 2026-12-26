@@ -1,6 +1,7 @@
 ﻿package com.v2ray.ang.core
 
 import com.v2ray.ang.AppConfig
+import com.v2ray.ang.util.LogUtil
 import java.io.DataInputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -165,11 +166,19 @@ internal object BootstrapDns {
                     val server = targets[packet.address] ?: continue
                     if (!answered.add(packet.address)) continue
                     val reply = buffer.copyOf(packet.length)
-                    answers += DnsBootstrapPolicy.ResolverAnswer(
+                    val answer = DnsBootstrapPolicy.ResolverAnswer(
                         server = server,
                         ips = parseAddresses(reply, id, type),
                         hadCnameChain = DecoyDnsWire.replyHasCnameChain(reply, id),
                     )
+                    // V2-DNS-003: debug-only diagnostic — which resolver answered what, CNAME chain included,
+                    // so the on-device matrix can be filled in from logcat. The default log level (warning) drops
+                    // it in release, so behaviour is unchanged there.
+                    LogUtil.d(
+                        AppConfig.TAG,
+                        "BootstrapDns: $host via $server -> ${answer.ips} cname=${answer.hadCnameChain}"
+                    )
+                    answers += answer
                     if (DnsBootstrapPolicy.hasAgreement(answers)) break
                 }
                 answers
