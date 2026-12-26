@@ -3,6 +3,7 @@ package com.v2ray.ang.util
 import com.v2ray.ang.AppConfig
 import com.v2ray.ang.AppConfig.LOOPBACK
 import com.v2ray.ang.BuildConfig
+import com.v2ray.ang.core.BootstrapDns
 import com.v2ray.ang.dto.UrlContentRequest
 import okhttp3.Credentials
 import okhttp3.OkHttpClient
@@ -149,6 +150,12 @@ object HttpUtil {
         }
 
         val task = dnsExecutor.submit<List<String>?> {
+            // DNS-003: a carrier resolver that is slow or poisoned is the common failure on Iranian networks, so
+            // the fixed domestic resolvers are tried first (2/3 of the budget) and the system resolver stays as
+            // the fallback with the remaining third.
+            val domestic = runCatching { BootstrapDns.lookup(host, ipv6Preferred, timeoutMs * 2 / 3) }
+                .getOrDefault(emptyList())
+            if (domestic.isNotEmpty()) return@submit domestic
             val addresses = InetAddress.getAllByName(host)
             if (addresses.isEmpty()) {
                 return@submit null

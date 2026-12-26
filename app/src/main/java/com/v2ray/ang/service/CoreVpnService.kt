@@ -17,6 +17,7 @@ import com.v2ray.ang.BuildConfig
 import com.v2ray.ang.R
 import com.v2ray.ang.contracts.ServiceControl
 import com.v2ray.ang.contracts.Tun2SocksControl
+import com.v2ray.ang.core.BootstrapDns
 import com.v2ray.ang.core.CoreServiceManager
 import com.v2ray.ang.core.VpnDnsPolicy
 import com.v2ray.ang.core.VpnRoutePlan
@@ -35,6 +36,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import java.lang.ref.SoftReference
+import java.net.DatagramSocket
+import java.net.Socket
 import java.util.concurrent.atomic.AtomicBoolean
 
 @SuppressLint("VpnServicePolicy")
@@ -82,6 +85,14 @@ class CoreVpnService : VpnService(), ServiceControl {
         super.onCreate()
         LogUtil.i(AppConfig.TAG, "StartCore-VPN: Service created")
         CoreServiceManager.serviceControl = this
+        // DNS-003: a bootstrap query must not enter the tunnel it is helping to start. VpnService.protect has
+        // official Socket/DatagramSocket overloads, so the socket itself is handed over (not a file descriptor).
+        BootstrapDns.socketProtector = { socket ->
+            when (socket) {
+                is Socket -> runCatching { protect(socket) }
+                is DatagramSocket -> runCatching { protect(socket) }
+            }
+        }
     }
 
     override fun onRevoke() {
@@ -100,6 +111,7 @@ class CoreVpnService : VpnService(), ServiceControl {
         }
         if (CoreServiceManager.serviceControl === this) {
             CoreServiceManager.serviceControl = null
+            BootstrapDns.socketProtector = null
         }
         super.onDestroy()
     }

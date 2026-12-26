@@ -272,7 +272,18 @@ object AppConfig {
 
     /** DNS server addresses. */
     const val DNS_PROXY = "https://cloudflare-dns.com/dns-query"
-    const val DNS_DIRECT = "223.5.5.5"
+
+    /**
+     * Bootstrap resolver for Iranian networks (the previous value was AliDNS, which is unreachable there).
+     *
+     * **Candidate addresses**: the first addresses of each public Iranian resolver. They are only used to resolve
+     * a resolver's own hostname before the tunnel is up; a tier that does not answer is skipped.
+     */
+    const val DNS_DIRECT = "217.218.155.155"
+    val DNS_BOOTSTRAP_TIERS = listOf(
+        listOf("217.218.155.155", "217.218.127.127", "85.15.1.14", "5.202.100.100"),
+        listOf("178.22.122.100", "78.157.42.100", "85.15.1.15", "5.202.100.101"),
+    )
     const val DNS_VPN = "1.1.1.1"
     const val GEOSITE_PRIVATE = "geosite:private"
     const val GEOSITE_CN = "geosite:cn"
