@@ -83,14 +83,21 @@ object WireguardFmt : FmtBase() {
         config.mtu = Utils.parseInt(interfaceParams["mtu"] ?: AppConfig.WIREGUARD_LOCAL_MTU)
         config.publicKey = peerParams["publickey"].orEmpty()
         config.preSharedKey = peerParams["presharedkey"]?.nullIfBlank()
-        val endpoint = peerParams["endpoint"].orEmpty()
-        val endpointParts = endpoint.split(":", limit = 2)
-        if (endpointParts.size == 2) {
-            config.server = endpointParts[0]
-            config.serverPort = endpointParts[1]
+        val endpoint = peerParams["endpoint"].orEmpty().trim()
+        if (endpoint.startsWith("[") && endpoint.indexOf(']') > 0) {
+            // Bracketed IPv6 literal: "[2001:db8::1]:51820"; the outbound builder adds the brackets again.
+            val close = endpoint.indexOf(']')
+            config.server = endpoint.substring(1, close)
+            config.serverPort = endpoint.substring(close + 1).removePrefix(":")
         } else {
-            config.server = endpoint
-            config.serverPort = ""
+            val endpointParts = endpoint.split(":", limit = 2)
+            if (endpointParts.size == 2 && !endpointParts[1].contains(':')) {
+                config.server = endpointParts[0]
+                config.serverPort = endpointParts[1]
+            } else {
+                config.server = endpoint
+                config.serverPort = ""
+            }
         }
         config.reserved = peerParams["reserved"] ?: "0,0,0"
 
