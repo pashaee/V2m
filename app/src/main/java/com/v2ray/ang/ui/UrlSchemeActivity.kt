@@ -15,10 +15,10 @@ import com.v2ray.ang.handler.MmkvManager
 import com.v2ray.ang.ui.base.BaseComponentActivity
 import com.v2ray.ang.ui.main.MainActivity
 import com.v2ray.ang.util.LogUtil
+import com.v2ray.ang.util.Utils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.net.URLDecoder
 
 class UrlSchemeActivity : BaseComponentActivity() {
 
@@ -57,6 +57,7 @@ class UrlSchemeActivity : BaseComponentActivity() {
             finish()
         } catch (e: Exception) {
             LogUtil.e(AppConfig.TAG, "Error processing URL scheme", e)
+            finish()
         }
     }
 
@@ -70,7 +71,7 @@ class UrlSchemeActivity : BaseComponentActivity() {
         }
         LogUtil.i(AppConfig.TAG, LogUtil.redactUri(uriString))
 
-        var decodedUrl = URLDecoder.decode(uriString, "UTF-8")
+        var decodedUrl = Utils.decodeURIComponent(uriString)
         val uri = Uri.parse(decodedUrl)
         if (uri != null) {
             if (uri.fragment.isNullOrEmpty() && !fragment.isNullOrEmpty()) {
