@@ -227,14 +227,18 @@ object HttpUtil {
      * @return The content of the URL as a string.
      * @throws IOException If an I/O error occurs.
      */
+    /** Upper bound for a subscription body; a broken or hostile server must not be able to fill the heap. */
+    private const val MAX_SUBSCRIPTION_BODY_BYTES = 8 * 1024 * 1024
+
     @Throws(IOException::class)
     fun getUrlContentWithUserAgent(request: UrlContentRequest): String {
         var currentUrl = request.url
+        val originalHost = runCatching { URL(request.url.orEmpty()).host }.getOrNull()
         var redirects = 0
         val maxRedirects = 3
 
         while (redirects++ < maxRedirects) {
-            if (currentUrl == null) continue
+            val target = currentUrl ?: throw IOException("Missing URL")
             val client = clientFor(request.timeout, request.httpPort, request.proxyUsername, request.proxyPassword, followRedirects = false)
             val finalUserAgent = if (request.userAgent.isNullOrBlank()) {
                 "v2rayNG/${BuildConfig.VERSION_NAME}"
@@ -242,21 +246,25 @@ object HttpUtil {
                 request.userAgent
             }
             val requestBuilder = Request.Builder()
-                .url(currentUrl)
+                .url(target)
                 .get()
                 .header("User-agent", finalUserAgent)
                 .header("Connection", "close")
 
-            applyEmbeddedBasicAuthHeader(currentUrl, requestBuilder)
+            applyEmbeddedBasicAuthHeader(target, requestBuilder)
 
-
-            val headersMap = JsonUtil.parseHeadersToMap(request.requestHeaders)
-            for ((key, value) in headersMap) {
-                // Header values may be Authorization/Cookie tokens. Log only the name and length.
-                LogUtil.d(AppConfig.TAG, "Adding custom header: $key (${value.length} chars)")
-                try {
-                    requestBuilder.header(key, value)
-                } catch (_: IllegalArgumentException) {
+            // Custom headers usually carry tokens (Authorization/Cookie): only the original host may see them.
+            val sameHost = originalHost != null &&
+                runCatching { URL(target).host }.getOrNull().equals(originalHost, ignoreCase = true)
+            if (sameHost) {
+                val headersMap = JsonUtil.parseHeadersToMap(request.requestHeaders)
+                for ((key, value) in headersMap) {
+                    // Header values may be Authorization/Cookie tokens. Log only the name and length.
+                    LogUtil.d(AppConfig.TAG, "Adding custom header: $key (${value.length} chars)")
+                    try {
+                        requestBuilder.header(key, value)
+                    } catch (_: IllegalArgumentException) {
+                    }
                 }
             }
 
@@ -264,31 +272,51 @@ object HttpUtil {
                 requestBuilder.header("Proxy-Authorization", Credentials.basic(request.proxyUsername, request.proxyPassword))
             }
 
-            client.newCall(requestBuilder.build()).execute().use { response ->
+            val body: String? = client.newCall(requestBuilder.build()).execute().use { response ->
                 when {
                     response.isRedirect -> {
                         val location = response.header("Location")
                         if (location.isNullOrEmpty()) {
                             throw IOException("Redirect location not found")
                         }
-                        currentUrl = resolveLocation(currentUrl, location)
-                        if (currentUrl.isNullOrEmpty()) {
+                        val next = resolveLocation(target, location)
+                        if (next.isNullOrEmpty()) {
                             throw IOException("Failed to resolve redirect location")
                         }
-                        continue
+                        if (target.startsWith("https://", ignoreCase = true) &&
+                            next.startsWith("http://", ignoreCase = true)
+                        ) {
+                            throw IOException("Refusing an https to http redirect")
+                        }
+                        currentUrl = next
+                        null
                     }
 
-                    response.isSuccessful -> {
-                        return response.body?.string() ?: ""
-                    }
+                    response.isSuccessful -> readBodyLimited(response.body?.byteStream())
 
-                    else -> {
-                        throw IOException("Request failed with status code ${response.code}")
-                    }
+                    else -> throw IOException("Request failed with status code ${response.code}")
+                }
+            }
+            if (body != null) return body
+        }
+        throw IOException("Too many redirects")
+    }
+
+    private fun readBodyLimited(input: java.io.InputStream?): String {
+        if (input == null) return ""
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        input.use { stream ->
+            while (true) {
+                val read = stream.read(buffer)
+                if (read < 0) break
+                out.write(buffer, 0, read)
+                if (out.size() > MAX_SUBSCRIPTION_BODY_BYTES) {
+                    throw IOException("Subscription response is too large")
                 }
             }
         }
-        throw IOException("Too many redirects")
+        return out.toString(Charsets.UTF_8.name())
     }
 
     private fun applyEmbeddedBasicAuthHeader(rawUrl: String, requestBuilder: Request.Builder) {
