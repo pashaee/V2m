@@ -23,7 +23,7 @@ class SubscriptionRedirectTest {
 
     private data class Captured(val path: String, val host: String, val authorization: String?, val token: String?)
 
-    private class StubServer(private val handler: (Captured) -> String) : AutoCloseable {
+    private class StubServer(private val handler: (Captured, java.io.OutputStream) -> Unit) : AutoCloseable {
         private val socket = ServerSocket(0)
         val port: Int get() = socket.localPort
         val requests = CopyOnWriteArrayList<Captured>()
@@ -54,8 +54,8 @@ class SubscriptionRedirectTest {
                     }
                     val captured = Captured(requestLine.split(" ").getOrElse(1) { "" }, host, authorization, token)
                     requests += captured
-                    connection.getOutputStream().write(handler(captured).toByteArray(Charsets.UTF_8))
-                    connection.getOutputStream().flush()
+                    // The client may hang up early (e.g. after refusing an oversized body); that is not a failure.
+                    runCatching { handler(captured, connection.getOutputStream()) }
                 }
             }
         }
@@ -66,23 +66,33 @@ class SubscriptionRedirectTest {
         }
     }
 
-    private fun okResponse(body: String, contentType: String = "text/plain; charset=utf-8"): String {
-        val bytes = body.toByteArray(Charsets.UTF_8)
-        return "HTTP/1.1 200 OK\r\nContent-Type: $contentType\r\nContent-Length: ${bytes.size}\r\n" +
-            "Connection: close\r\n\r\n$body"
+    private fun java.io.OutputStream.writeText(text: String) {
+        write(text.toByteArray(Charsets.UTF_8))
+        flush()
     }
 
-    private fun redirectResponse(location: String): String =
-        "HTTP/1.1 302 Found\r\nLocation: $location\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    private fun java.io.OutputStream.okResponse(body: String, contentType: String = "text/plain; charset=utf-8") {
+        val bytes = body.toByteArray(Charsets.UTF_8)
+        writeText(
+            "HTTP/1.1 200 OK\r\nContent-Type: $contentType\r\nContent-Length: ${bytes.size}\r\n" +
+                "Connection: close\r\n\r\n"
+        )
+        write(bytes)
+        flush()
+    }
+
+    private fun java.io.OutputStream.redirectResponse(location: String) {
+        writeText("HTTP/1.1 302 Found\r\nLocation: $location\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    }
 
     @Test
     fun customHeadersOnlyGoToTheOriginalHost() {
         lateinit var server: StubServer
-        server = StubServer { request ->
+        server = StubServer { request, out ->
             if (request.path == "/start") {
-                redirectResponse("http://127.0.0.1:${server.port}/final")
+                out.redirectResponse("http://127.0.0.1:${server.port}/final")
             } else {
-                okResponse("[Interface]\nPrivateKey = k\n")
+                out.okResponse("[Interface]\nPrivateKey = k\n")
             }
         }
         server.use { stub ->
@@ -106,11 +116,11 @@ class SubscriptionRedirectTest {
     @Test
     fun theSameHostRedirectKeepsCustomHeaders() {
         lateinit var server: StubServer
-        server = StubServer { request ->
+        server = StubServer { request, out ->
             if (request.path == "/start") {
-                redirectResponse("http://localhost:${server.port}/final")
+                out.redirectResponse("http://localhost:${server.port}/final")
             } else {
-                okResponse("body")
+                out.okResponse("body")
             }
         }
         server.use { stub ->
@@ -132,7 +142,7 @@ class SubscriptionRedirectTest {
     @Test
     fun theBodyIsAlwaysDecodedAsUtf8() {
         val text = "vless://11111111-2222-3333-4444-555555555555@h.example.com:443#node-label"
-        val server = StubServer { okResponse(text, contentType = "text/plain; charset=ISO-8859-1") }
+        val server = StubServer { _, out -> out.okResponse(text, contentType = "text/plain; charset=ISO-8859-1") }
         server.use { stub ->
             val result = HttpUtil.getUrlContentWithUserAgent(
                 UrlContentRequest(url = "http://localhost:${stub.port}/sub", timeout = 15)
@@ -144,10 +154,20 @@ class SubscriptionRedirectTest {
     @Test
     fun anOversizedBodyIsRejected() {
         val oversized = 8 * 1024 * 1024 + 1024
-        val payload = "a".repeat(oversized)
-        val server = StubServer {
-            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: $oversized\r\n" +
-                "Connection: close\r\n\r\n$payload"
+        val server = StubServer { _, out ->
+            out.writeText(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: $oversized\r\n" +
+                    "Connection: close\r\n\r\n"
+            )
+            // Streamed in chunks so no single write outlives the client's read timeout.
+            val chunk = ByteArray(64 * 1024) { 'a'.code.toByte() }
+            var remaining = oversized
+            while (remaining > 0) {
+                val size = minOf(chunk.size, remaining)
+                out.write(chunk, 0, size)
+                out.flush()
+                remaining -= size
+            }
         }
         server.use { stub ->
             val error = runCatching {
