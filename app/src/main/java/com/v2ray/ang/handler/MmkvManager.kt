@@ -64,6 +64,7 @@ object MmkvManager {
     /** Restore journal keys. They live in MAIN, outside the staged namespace. */
     private const val KEY_RESTORE_ACTIVE = "RESTORE_ACTIVE"
     private const val KEY_RESTORE_SNAPSHOT = "RESTORE_SNAPSHOT"
+    private const val KEY_RESTORE_OWNER = "RESTORE_OWNER_PID"
     private const val RESTORE_STAGE_PREFIX = "__restore_stage__"
     private const val RESTORE_SNAPSHOT_DIR = "mmkv_restore_snapshot"
     private const val RESTORE_WAIT_MS = 15_000L
@@ -188,12 +189,27 @@ object MmkvManager {
         appContext?.filesDir?.resolve(RESTORE_SNAPSHOT_DIR)
 
     /**
+     * BUG-013: true when the process that opened the restore journal is still alive, so its in-progress
+     * publish must not be rolled back by this process.
+     *
+     * `/proc/<pid>` is restricted on modern Android (hidepid): a same-UID sibling process is normally
+     * visible, and where it is not this check fails open, so recovery behaves exactly as it did before.
+     */
+    private fun isRestoreOwnerAlive(): Boolean = runCatching {
+        val pid = mainStorage.decodeInt(KEY_RESTORE_OWNER, 0)
+        pid > 0 && pid != android.os.Process.myPid() && File("/proc/$pid").exists()
+    }.getOrDefault(false)
+
+    /**
      * Recovers a restore that was interrupted after the snapshot but before the journal was cleared.
      * This runs once per process after MMKV itself is initialized.
      */
     private fun recoverInterruptedRestore() {
         try {
             if (!restoreMarkerSet()) return
+            // BUG-013: the owner of the journal may still be in the middle of its publish; rolling the
+            // snapshot back now would overwrite the half-written state with the old data.
+            if (isRestoreOwnerAlive()) return
             val path = mainStorage.decodeString(KEY_RESTORE_SNAPSHOT)
             val dir = path?.let(::File)
             val restored = if (dir != null && dir.isDirectory) {
@@ -548,6 +564,10 @@ object MmkvManager {
                 ) {
                     return false
                 }
+                // BUG-013: remember who owns the journal *before* the marker opens it, so another process
+                // starting up in the middle of this publish does not roll the snapshot back over a
+                // half-written state.
+                mainStorage.encode(KEY_RESTORE_OWNER, android.os.Process.myPid())
                 if (!mainStorage.encode(KEY_RESTORE_SNAPSHOT, snapshot.absolutePath) ||
                     !mainStorage.encode(KEY_RESTORE_ACTIVE, true)
                 ) {

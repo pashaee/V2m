@@ -67,6 +67,31 @@ class MmkvRestoreJournalTest {
     }
 
     @Test
+    fun anotherLiveOwnerKeepsItsJournalFromBeingRolledBack() {
+        val source = managerSource()
+        val recover = recoverBody(source)
+        // BUG-013: the owner check runs before the snapshot is restored, so a process that is still
+        // publishing is never rolled back by a sibling that started in the middle of it.
+        assertTrue(recover.contains("if (isRestoreOwnerAlive()) return"))
+        assertTrue(
+            "the owner check must precede the marker check's restore path",
+            recover.indexOf("if (isRestoreOwnerAlive()) return") < recover.indexOf("MMKV.restoreAllFromDirectory")
+        )
+        val owner = source.substringAfter("private fun isRestoreOwnerAlive(): Boolean")
+            .substringBefore("private fun recoverInterruptedRestore()")
+        assertTrue(owner.contains("mainStorage.decodeInt(KEY_RESTORE_OWNER, 0)"))
+        assertTrue("a process must not treat its own pid as a live sibling", owner.contains("pid != android.os.Process.myPid()"))
+        assertTrue(owner.contains("File(\"/proc/\$pid\").exists()"))
+        // The journal is stamped with the owner before the marker opens it, and the key lives outside the
+        // staged namespace so a staged value cannot collide with it.
+        val publish = source.substringAfter("override fun publish(): Boolean")
+        val ownerWrite = publish.indexOf("mainStorage.encode(KEY_RESTORE_OWNER, android.os.Process.myPid())")
+        assertTrue(ownerWrite >= 0)
+        assertTrue(ownerWrite < publish.indexOf("mainStorage.encode(KEY_RESTORE_ACTIVE, true)"))
+        assertTrue(source.contains("private const val KEY_RESTORE_OWNER = \"RESTORE_OWNER_PID\""))
+    }
+
+    @Test
     fun releasingTheJournalOnlyClearsTheMarkerAndTheSnapshotPointer() {
         val source = managerSource()
         val release = source.substringAfter("private fun releaseRestoreJournal()").substringBefore("}").trimEnd()
