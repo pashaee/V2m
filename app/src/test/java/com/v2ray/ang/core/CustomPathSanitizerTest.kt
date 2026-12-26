@@ -79,4 +79,36 @@ class CustomPathSanitizerTest {
         assertFalse(cleaned.contains("fragment"))
         assertFalse(cleaned.contains("noise"))
     }
+
+    @Test
+    fun legacyFreedomFragmentAndNoisesAreRemoved() {
+        val raw = """
+            {"outbounds": [
+              {"protocol": "vless", "tag": "proxy", "streamSettings": {"sockopt": {"dialerProxy": "fragment"}}},
+              {"protocol": "freedom", "tag": "fragment", "settings": {"domainStrategy": "AsIs",
+                "fragment": {"packets": "tlshello", "length": "100-200", "interval": "10-20"},
+                "noises": [{"type": "rand", "packet": "10-20", "delay": "10-16"}]}}
+            ]}
+        """.trimIndent()
+        val cleaned = FinalMaskSanitizer.sanitizeConfigJson(raw)
+        assertFalse(cleaned.contains("tlshello"))
+        assertFalse(cleaned.contains("noises"))
+        assertTrue(cleaned.contains("domainStrategy"))
+        assertTrue(cleaned.contains("dialerProxy"))
+    }
+
+    @Test
+    fun finalmaskInsideXhttpExtraIsCleaned() {
+        val raw = """
+            {"outbounds":[{"protocol":"vless","streamSettings":{"network":"xhttp","xhttpSettings":{"extra":
+            {"downloadSettings":{"finalmask":{"tcp":[{"type":"fragment"}]}}}}}}]}
+        """.trimIndent()
+        assertFalse(FinalMaskSanitizer.sanitizeConfigJson(raw).contains("fragment"))
+    }
+
+    @Test
+    fun camelCaseFinalMaskKeyIsCleaned() {
+        val raw = """{"outbounds":[{"protocol":"vless","streamSettings":{"finalMask":{"udp":[{"type":"noise"}]}}}]}"""
+        assertFalse(FinalMaskSanitizer.sanitizeConfigJson(raw).contains("noise"))
+    }
 }

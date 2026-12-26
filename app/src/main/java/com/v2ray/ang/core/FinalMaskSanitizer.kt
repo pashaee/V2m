@@ -1,6 +1,7 @@
 package com.v2ray.ang.core
 
 import com.google.gson.JsonArray
+import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.v2ray.ang.dto.V2rayConfig.OutboundBean
@@ -23,10 +24,14 @@ internal object FinalMaskSanitizer {
     const val TYPE_FRAGMENT = "fragment"
     const val TYPE_NOISE = "noise"
 
+    private const val KEY_FINALMASK = "finalmask"
+    private const val MAX_DEPTH = 64
+
     /** Scopes inside a `finalmask` object that carry per-packet masks. */
     private val MASK_SCOPES = listOf("tcp", "udp")
 
     private val FORBIDDEN_TYPES = setOf(TYPE_FRAGMENT, TYPE_NOISE)
+    private val LEGACY_FREEDOM_KEYS = listOf("fragment", "noises")
 
     /** Sanitizes a typed `finalmask` object; returns `null` when nothing survives. */
     fun sanitize(bean: OutboundBean.StreamSettingsBean.FinalMaskBean?): OutboundBean.StreamSettingsBean.FinalMaskBean? {
@@ -44,20 +49,14 @@ internal object FinalMaskSanitizer {
     fun sanitize(source: JsonObject?): JsonObject? {
         if (source == null) return null
         val result = source.deepCopy()
-        MASK_SCOPES.forEach { scope ->
-            val array = result.get(scope) as? JsonArray ?: return@forEach
+        result.keySet().toList().forEach { key ->
+            if (!isMaskScope(key)) return@forEach
+            val array = result.get(key) as? JsonArray ?: return@forEach
             val kept = JsonArray()
             array.forEach { element ->
-                val type = (element as? JsonObject)?.get("type")?.takeIf { it.isJsonPrimitive }?.asString
-                if (type == null || type.lowercase() !in FORBIDDEN_TYPES) {
-                    kept.add(element)
-                }
+                if (!isForbidden(typeOf(element))) kept.add(element)
             }
-            if (kept.size() == 0) {
-                result.remove(scope)
-            } else {
-                result.add(scope, kept)
-            }
+            if (kept.size() == 0) result.remove(key) else result.add(key, kept)
         }
         // An empty object would serialise as `{}`, which the core still parses as a mask.
         return result.takeIf { it.size() > 0 }
@@ -81,10 +80,10 @@ internal object FinalMaskSanitizer {
     fun countForbidden(source: JsonObject?): Int {
         if (source == null) return 0
         var count = 0
-        MASK_SCOPES.forEach { scope ->
-            (source.get(scope) as? JsonArray)?.forEach { element ->
-                val type = (element as? JsonObject)?.get("type")?.takeIf { it.isJsonPrimitive }?.asString
-                if (type?.lowercase() in FORBIDDEN_TYPES) count++
+        source.keySet().forEach { key ->
+            if (!isMaskScope(key)) return@forEach
+            (source.get(key) as? JsonArray)?.forEach { element ->
+                if (isForbidden(typeOf(element))) count++
             }
         }
         return count
@@ -93,9 +92,9 @@ internal object FinalMaskSanitizer {
     /**
      * Sanitises a **complete config JSON** (C0.6.4).
      *
-     * The per-builder sanitising covers the unified and legacy-vless paths; a user-authored `customConfig` (and any
-     * future builder) bypasses them by definition. This pass walks every `outbounds[].streamSettings.finalmask` so
-     * the hard ban holds on *every* path, including a config pasted by hand.
+     * Walks the whole tree so the hard ban holds on every path: hand-written `customConfig`,
+     * `xhttp` `extra` (`downloadSettings`), camel/upper-case key spellings and the legacy
+     * `freedom` fragment/noises settings.
      *
      * Returns the input untouched when it is not a JSON object or when nothing was stripped, so unrelated
      * formatting is preserved.
@@ -110,21 +109,55 @@ internal object FinalMaskSanitizer {
         }
         if (!parsed.isJsonObject) return raw.orEmpty()
         val root = parsed.asJsonObject
-        val outbounds = root.get("outbounds") as? JsonArray ?: return raw.orEmpty()
+        return if (scrub(root, 0)) root.toString() else raw.orEmpty()
+    }
+
+    private fun scrub(element: JsonElement, depth: Int): Boolean {
+        if (depth > MAX_DEPTH) return false
         var changed = false
-        outbounds.forEach { element ->
-            val outbound = element as? JsonObject ?: return@forEach
-            val stream = outbound.get("streamSettings") as? JsonObject ?: return@forEach
-            val mask = stream.get("finalmask") as? JsonObject ?: return@forEach
-            if (countForbidden(mask) == 0) return@forEach
-            changed = true
-            val cleaned = sanitize(mask)
-            if (cleaned == null) {
-                stream.remove("finalmask")
-            } else {
-                stream.add("finalmask", cleaned)
+        if (element is JsonObject) {
+            for (key in element.keySet().toList()) {
+                val child = element.get(key)
+                if (key.equals(KEY_FINALMASK, ignoreCase = true) && child is JsonObject && countForbidden(child) > 0) {
+                    val cleaned = sanitize(child)
+                    if (cleaned == null) element.remove(key) else element.add(key, cleaned)
+                    changed = true
+                }
+            }
+            if (isFreedomOutbound(element)) {
+                val settings = element.getIgnoreCase("settings") as? JsonObject
+                if (settings != null) {
+                    for (key in settings.keySet().toList()) {
+                        if (LEGACY_FREEDOM_KEYS.any { it.equals(key, ignoreCase = true) }) {
+                            settings.remove(key)
+                            changed = true
+                        }
+                    }
+                }
+            }
+            for (child in element.entrySet().map { it.value }) {
+                if (scrub(child, depth + 1)) changed = true
+            }
+        } else if (element is JsonArray) {
+            for (child in element) {
+                if (scrub(child, depth + 1)) changed = true
             }
         }
-        return if (changed) root.toString() else raw.orEmpty()
+        return changed
     }
+
+    private fun isMaskScope(key: String): Boolean = MASK_SCOPES.any { it.equals(key, ignoreCase = true) }
+
+    private fun typeOf(element: JsonElement): String? {
+        val type = (element as? JsonObject)?.getIgnoreCase("type") ?: return null
+        return if (type.isJsonPrimitive) type.asString else null
+    }
+
+    private fun isFreedomOutbound(obj: JsonObject): Boolean {
+        val protocol = obj.getIgnoreCase("protocol") ?: return false
+        return protocol.isJsonPrimitive && protocol.asString.equals("freedom", ignoreCase = true)
+    }
+
+    private fun JsonObject.getIgnoreCase(name: String): JsonElement? =
+        entrySet().firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
 }
