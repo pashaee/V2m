@@ -298,6 +298,16 @@ object AppConfig {
         listOf("85.15.1.15", "5.202.100.101", "185.55.226.26", "185.55.226.25"),
         listOf("10.202.10.10", "10.202.10.11", "10.202.10.202", "10.202.10.102"),
     )
+    /**
+     * VPN DNS fallback, advertised to the platform through `VpnService.Builder.addDnsServer` (V2-DNS-002).
+     *
+     * **Kept globally reachable on purpose (G5).** The report proposed an Iranian resolver here; that would break
+     * the tunnel whenever the local DNS hijack is off: the advertised address is the destination apps actually
+     * query, and with the hijack off port 53 is routed to the proxy, so the query arrives at the resolver from the
+     * foreign exit address — an Iranian resolver (Shecan/Begzar/ITC) answers only domestic clients and would drop
+     * it, leaving the tunnel without DNS. Domestic resolvers are therefore used **only** for the pre-tunnel
+     * bootstrap ([DNS_BOOTSTRAP_TIERS]); the advertised fallback stays a resolver that answers from any egress.
+     */
     const val DNS_VPN = "1.1.1.1"
     const val GEOSITE_PRIVATE = "geosite:private"
     const val GEOSITE_CN = "geosite:cn"

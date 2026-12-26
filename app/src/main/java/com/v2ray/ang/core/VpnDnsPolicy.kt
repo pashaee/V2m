@@ -19,6 +19,10 @@ import com.v2ray.ang.util.Utils
  *    valid. It is a placeholder, not a promise: if that address is blocked from the tunnel (routine in Iran), DNS
  *    inside the tunnel simply times out. The fix is a resolver the user knows is reachable, entered in the VPN DNS
  *    row — this policy deliberately does not invent a new default.
+ * 4. The placeholder must stay **globally reachable** (V2-DNS-002 / G5): with the local DNS hijack off, port 53
+ *    leaves through the proxy, so this exact address is what the foreign exit dials. An Iranian resolver would see
+ *    a non-domestic client and drop the query, which breaks DNS for the whole tunnel; domestic resolvers stay in
+ *    the pre-tunnel bootstrap path ([AppConfig.DNS_BOOTSTRAP_TIERS]) only.
  */
 internal object VpnDnsPolicy {
 
