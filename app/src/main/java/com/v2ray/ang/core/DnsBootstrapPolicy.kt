@@ -65,6 +65,16 @@ internal object DnsBootstrapPolicy {
         ips.orEmpty().map { it.trim() }.filter { it.isNotEmpty() && !isBogon(it) }.distinct()
 
     /**
+     * Drops resolver hostnames the built config pins through `dns.hosts` (DNS-001).
+     *
+     * A host that is always present in `dns.hosts` needs no app-side answer to be dialable, so reporting it as
+     * unresolved would switch the local DNS hijack off (and with it the `53 → dns-out` rule) for a resolver
+     * that in fact works. Only the unresolved list is narrowed: the pins and the server list are untouched.
+     */
+    fun withoutStaticHosts(plan: Plan, staticHosts: Set<String>): Plan =
+        plan.copy(unresolvedHosts = plan.unresolvedHosts.filterNot { it in staticHosts })
+
+    /**
      * How long the *whole* bootstrap may spend resolving resolver hostnames.
      *
      * Each lookup is already bounded by `HttpUtil` (1.5 s), but three blocked DoH hosts would still add 4.5 s

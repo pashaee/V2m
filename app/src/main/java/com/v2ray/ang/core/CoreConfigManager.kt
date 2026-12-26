@@ -1313,9 +1313,12 @@ object CoreConfigManager {
             )
         )
 
-        // When local DNS hijacking (dns-out) is disabled, force all port-53 DNS traffic straight through proxy
-        val usesDnsOut = MmkvManager.decodeSettingsBool(AppConfig.PREF_LOCAL_DNS_ENABLED) == true ||
-                SettingsManager.isRootMode()
+        // When local DNS hijacking (dns-out) is disabled, force all port-53 DNS traffic straight through proxy.
+        // `configureLocalDns` bails out while a resolver host is unresolved, so the hijack only counts as active
+        // when every host was pinned; otherwise this rule is the only thing keeping DNS off the direct path.
+        val hijackActive = MmkvManager.decodeSettingsBool(AppConfig.PREF_LOCAL_DNS_ENABLED) == true &&
+                dnsPlan.unresolvedHosts.isEmpty()
+        val usesDnsOut = hijackActive || SettingsManager.isRootMode()
         if (!usesDnsOut) {
             v2rayConfig.routing.rules.add(
                 0,
@@ -1410,7 +1413,7 @@ object CoreConfigManager {
     private fun buildDnsBootstrapPlan(): DnsBootstrapPolicy.Plan {
         val resolvers = SettingsManager.getRemoteDnsServers()
         val preferIpv6 = MmkvManager.decodeSettingsBool(AppConfig.PREF_PREFER_IPV6) == true
-        return DnsBootstrapPolicy.plan(
+        val plan = DnsBootstrapPolicy.plan(
             entries = resolvers,
             now = System::currentTimeMillis,
             budgetMs = DnsBootstrapPolicy.DEFAULT_LOOKUP_BUDGET_MS,
@@ -1418,6 +1421,16 @@ object CoreConfigManager {
         ) { host, timeoutMs ->
             HttpUtil.resolveHostToIP(host, preferIpv6, timeoutMs)
         }
+        // These hosts are pinned through `dns.hosts` by buildDnsHostsFromRoutingRules, so a failed app-side
+        // lookup must not disable the local DNS hijack for them.
+        val staticHosts = setOf(
+            AppConfig.DNS_ALIDNS_DOMAIN, AppConfig.DNS_CISCO_SSE_DOMAIN, AppConfig.DNS_CISCO_UMBRELLA_DOMAIN,
+            AppConfig.DNS_CLOUDFLARE_ONE_DOMAIN, AppConfig.DNS_CLOUDFLARE_ONEDOT_DNS_DOMAIN,
+            AppConfig.DNS_CLOUDFLARE_DNS_COM_DOMAIN, AppConfig.DNS_CLOUDFLARE_DNS_DOMAIN,
+            AppConfig.DNS_CLOUDFLARE_WARP_DOMAIN, AppConfig.DNS_DNSPOD_DOH_DOMAIN, AppConfig.DNS_DNSPOD_DOT_DOMAIN,
+            AppConfig.DNS_GOOGLE_DOMAIN, AppConfig.DNS_QUAD9_DOMAIN, AppConfig.DNS_SB_DOMAIN, AppConfig.DNS_YANDEX_DOMAIN,
+        )
+        return DnsBootstrapPolicy.withoutStaticHosts(plan, staticHosts)
     }
 
     /**
