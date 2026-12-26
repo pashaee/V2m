@@ -111,4 +111,65 @@ class CustomPathSanitizerTest {
         val raw = """{"outbounds":[{"protocol":"vless","streamSettings":{"finalMask":{"udp":[{"type":"noise"}]}}}]}"""
         assertFalse(FinalMaskSanitizer.sanitizeConfigJson(raw).contains("noise"))
     }
+
+    @Test
+    fun mixedCaseTypesWithPaddingAreStillBanned() {
+        val raw = """
+            {"outbounds":[{"protocol":"vless","streamSettings":{"finalmask":{
+              "TCP":[{"type":" Fragment ","settings":{"packets":"tlshello"}}],
+              "udp":[{"type":"NOISE"}]}}}]}
+        """.trimIndent()
+        val cleaned = FinalMaskSanitizer.sanitizeConfigJson(raw)
+        assertFalse(cleaned.contains("tlshello"))
+        assertFalse(cleaned.contains("NOISE"))
+        assertFalse("the emptied mask object must be dropped as well", cleaned.contains("finalmask"))
+    }
+
+    @Test
+    fun protocolMasksSurviveInsideANestedMask() {
+        val raw = """
+            {"outbounds":[{"protocol":"hysteria2","streamSettings":{
+              "xhttpSettings":{"extra":{"downloadSettings":{"finalmask":{
+                "tcp":[{"type":"fragment"},{"type":"mkcp-legacy"}],
+                "udp":[{"type":"noise"},{"type":"salamander"}],
+                "quicParams":{"udpHop":{"port":"20000-30000"}}}}}}}}]}
+        """.trimIndent()
+        val cleaned = FinalMaskSanitizer.sanitizeConfigJson(raw)
+        assertFalse(cleaned.contains("fragment"))
+        assertFalse(cleaned.contains("noise"))
+        assertTrue(cleaned.contains("mkcp-legacy"))
+        assertTrue(cleaned.contains("salamander"))
+        assertTrue(cleaned.contains("udpHop"))
+    }
+
+    @Test
+    fun legacyFreedomKeysAreMatchedCaseInsensitively() {
+        val raw = """
+            {"outbounds":[{"protocol":"Freedom","settings":{"domainStrategy":"AsIs",
+              "FRAGMENT":{"packets":"tlshello"},"Noises":[{"type":"rand"}]}}]}
+        """.trimIndent()
+        val cleaned = FinalMaskSanitizer.sanitizeConfigJson(raw)
+        assertFalse(cleaned.contains("tlshello"))
+        assertFalse(cleaned.lowercase().contains("noises"))
+        assertTrue(cleaned.contains("domainStrategy"))
+    }
+
+    @Test
+    fun anEmptyOrMaskFreeObjectIsLeftAlone() {
+        val emptyArray = """{"outbounds":[{"protocol":"vless","streamSettings":{"finalmask":{"tcp":[]}}}]}"""
+        assertEquals(emptyArray, FinalMaskSanitizer.sanitizeConfigJson(emptyArray))
+        val emptyObject = """{"outbounds":[{"protocol":"vless","streamSettings":{"finalmask":{}}}]}"""
+        assertEquals(emptyObject, FinalMaskSanitizer.sanitizeConfigJson(emptyObject))
+    }
+
+    @Test
+    fun aCleanConfigKeepsItsUnsafeFingerprintAndOtherFields() {
+        val raw = """
+            {"outbounds":[{"protocol":"vless","streamSettings":{"security":"reality",
+              "realitySettings":{"fingerprint":"unsafe"},"finalmask":{"udp":[{"type":"salamander"}]}}}]}
+        """.trimIndent()
+        val cleaned = FinalMaskSanitizer.sanitizeConfigJson(raw)
+        assertEquals("a config without banned content must come back untouched", raw, cleaned)
+        assertTrue(cleaned.contains("\"fingerprint\":\"unsafe\""))
+    }
 }
