@@ -82,5 +82,37 @@ object RootLanSharing {
         RootProxyManager.stop(context)
     }
 
+    /**
+     * Suspending teardown shared by both entry points (V2-HIGH-001): waits for an in-flight setup inside
+     * [SETUP_JOIN_TIMEOUT_MS], then runs [tearDown]. The caller owns the dispatcher, so this can never block a
+     * service callback; returns false when there was nothing to stop.
+     */
+    internal suspend fun stopSharingSuspend(tearDown: () -> Unit): Boolean {
+        val job = lanShareJob
+        if (!lanSharingStarted && job == null) return false
+
+        lanSharingStarted = false
+        lanShareJob = null
+        runCatching { withTimeoutOrNull(SETUP_JOIN_TIMEOUT_MS) { job?.cancelAndJoin() } }
+            .onFailure { LogUtil.w(AppConfig.TAG, "RootLanSharing: stop join failed", it) }
+        tearDown()
+        return true
+    }
+
+    /**
+     * Suspending variant of [stopClientSharing] (V2-HIGH-001): same ordering contract — wait for an in-flight
+     * setup, then tear the rules down — but the caller owns the dispatcher, so the VPN service stop path can run
+     * it off the main thread. `stopClientSharing` stays for source compatibility; the VPN stop path uses this.
+     */
+    suspend fun stopClientSharingSuspend(context: Context) {
+        stopSharingSuspend { RootProxyManager.stop(context) }
+    }
+
     private const val SETUP_JOIN_TIMEOUT_MS = 3_000L
+
+    /** Test hook: installs (or clears) the in-flight setup job and the started flag. */
+    internal fun useSharingStateForTest(job: Job?, started: Boolean) {
+        lanShareJob = job
+        lanSharingStarted = started
+    }
 }

@@ -35,6 +35,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withTimeoutOrNull
 import java.lang.ref.SoftReference
 import java.net.DatagramSocket
 import java.net.Socket
@@ -45,6 +46,23 @@ class CoreVpnService : VpnService(), ServiceControl {
     private companion object {
         /** A start that holds the lock longer than this is considered stuck and may be superseded. */
         const val START_LOCK_STALE_MS = 90_000L
+
+        /**
+         * Bound for the asynchronous root teardown (V2-HIGH-001). The LAN-sharing stop joins an in-flight setup
+         * (up to 3 s) and then runs a root script (up to 30 s in RootShell), so the bound only has to be larger
+         * than that sum; overrunning it is logged, never silently swallowed.
+         */
+        const val TEARDOWN_TIMEOUT_MS = 40_000L
+
+        /**
+         * Process-level scope for the teardown that must outlive the service (V2-HIGH-001 / G1).
+         *
+         * [worker] is a per-service scope and `onDestroy` cancels it **before** it calls `stopAllService`, so a
+         * job launched on `worker` there would never start and the root rules would leak. This scope lives as long
+         * as the process and is serial, so the teardown still runs after the setup it has to join. Its bound is
+         * [TEARDOWN_TIMEOUT_MS], not the service lifetime, and nothing cancels it on destroy.
+         */
+        val teardownScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     }
 
     @Volatile
@@ -478,7 +496,22 @@ class CoreVpnService : VpnService(), ServiceControl {
             stopTun2SocksSafely()
 
             try {
-                RootLanSharing.stopClientSharing(this)
+                // V2-HIGH-001 / G1: onRevoke and onDestroy run on the main thread, and this teardown joins an
+                // in-flight setup (up to 3 s) before it runs a root script (up to 30 s). It is scheduled on the
+                // process-level [teardownScope] instead of [worker], which `onDestroy` has already cancelled at
+                // this point, so the stop neither blocks the main thread nor silently drops the root teardown.
+                teardownScope.launch {
+                    val finished = withTimeoutOrNull(TEARDOWN_TIMEOUT_MS) {
+                        RootLanSharing.stopClientSharingSuspend(this@CoreVpnService)
+                        true
+                    }
+                    if (finished == null) {
+                        LogUtil.w(
+                            AppConfig.TAG,
+                            "StartCore-VPN: LAN sharing teardown still running after ${TEARDOWN_TIMEOUT_MS}ms"
+                        )
+                    }
+                }
             } catch (e: Exception) {
                 LogUtil.w(AppConfig.TAG, "StartCore-VPN: Failed to stop LAN sharing", e)
             }
