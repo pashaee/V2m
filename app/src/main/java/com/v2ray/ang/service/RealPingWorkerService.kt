@@ -105,6 +105,21 @@ class RealPingWorkerService(
         }
     }
 
+    /** TCP reachability probe; a single 1 s attempt reads normal Iranian mobile jitter as a dead node. */
+    private fun tcpProbe(host: String, port: Int, attempts: Int): Long {
+        var result = -1L
+        repeat(attempts.coerceAtLeast(1)) {
+            if (result <= -1L) {
+                result = SpeedtestManager.socketConnectTime(host, port, TCP_PROBE_TIMEOUT_MS)
+            }
+        }
+        return result
+    }
+
+    private companion object {
+        const val TCP_PROBE_TIMEOUT_MS = 2000
+    }
+
     private suspend fun startRealPing(guid: String): Long {
         val retFailure = -1L
 
@@ -118,7 +133,7 @@ class RealPingWorkerService(
         ) {
             val url = config.server.orEmpty()
             val port = config.serverPort.orEmpty().toInt()
-            val tcpTime = SpeedtestManager.socketConnectTime(url, port, 1000)
+            val tcpTime = tcpProbe(url, port, attempts = 2)
             if (tcpTime <= -1L) {
                 // F4: a failed probe of the selected profile is a real failure signal, not silence.
                 AdaptiveMetricsCollector.onProbeResult(guid, retFailure)
@@ -152,7 +167,7 @@ class RealPingWorkerService(
         ) {
             val url = config.server.orEmpty()
             val port = config.serverPort.orEmpty().toInt()
-            val tcpTime = SpeedtestManager.socketConnectTime(url, port, 1000)
+            val tcpTime = tcpProbe(url, port, attempts = 1)
 
             return tcpTime
         }
