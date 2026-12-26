@@ -280,9 +280,23 @@ object AppConfig {
      * a resolver's own hostname before the tunnel is up; a tier that does not answer is skipped.
      */
     const val DNS_DIRECT = "217.218.155.155"
+    /**
+     * Bootstrap resolver tiers for Iranian networks (V2-DNS-004).
+     *
+     * Tier 1: ITC + Shatel + Pishgaman (largest backbones).
+     * Tier 2: Shecan (2 IPs) + Electro (2 IPs).
+     * Tier 3: Shatel/Pishgaman backup + Begzar (2 IPs).
+     * Tier 4: Radar + 403 (last resort; may return filtered/CNAME answers — crossValidate protects).
+     *
+     * The previous shape had two tiers with one address per resolver, so a single blocked address killed the
+     * resolver for that start. Every address here is a candidate and needs on-device validation; no resolver
+     * was invented for this ticket.
+     */
     val DNS_BOOTSTRAP_TIERS = listOf(
         listOf("217.218.155.155", "217.218.127.127", "85.15.1.14", "5.202.100.100"),
-        listOf("178.22.122.100", "78.157.42.100", "85.15.1.15", "5.202.100.101"),
+        listOf("178.22.122.100", "185.51.200.2", "78.157.42.100", "78.157.42.101"),
+        listOf("85.15.1.15", "5.202.100.101", "185.55.226.26", "185.55.226.25"),
+        listOf("10.202.10.10", "10.202.10.11", "10.202.10.202", "10.202.10.102"),
     )
     const val DNS_VPN = "1.1.1.1"
     const val GEOSITE_PRIVATE = "geosite:private"

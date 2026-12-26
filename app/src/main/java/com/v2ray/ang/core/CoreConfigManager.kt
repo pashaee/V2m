@@ -1417,7 +1417,9 @@ object CoreConfigManager {
             entries = resolvers,
             now = System::currentTimeMillis,
             budgetMs = DnsBootstrapPolicy.DEFAULT_LOOKUP_BUDGET_MS,
-            perLookupMs = HttpUtil.DNS_TIMEOUT_MS,
+            // V2-DNS-004: one lookup gets the whole default budget (2.5 s), so the domestic path can walk all
+            // four tiers (1 875 ms of it) before the platform resolver takes its share.
+            perLookupMs = DnsBootstrapPolicy.DEFAULT_LOOKUP_BUDGET_MS,
         ) { host, timeoutMs ->
             // V2-DNS-001 (G2): only a cross-validated answer may be pinned into `dns.hosts`. An answer that
             // came from the platform resolver is dialable for this build only and is reported unresolved.
@@ -1447,7 +1449,11 @@ object CoreConfigManager {
         // belongs to the previous network and must not be persisted as a fresh pin (the current build may still use
         // it, but it will be revalidated on the next one).
         val generationAtStart = DnsPinStore.currentGeneration()
-        val resolution = HttpUtil.resolveHost(domain, preferIpv6)
+        val resolution = HttpUtil.resolveHost(
+            domain,
+            preferIpv6,
+            DnsBootstrapPolicy.DEFAULT_LOOKUP_BUDGET_MS,
+        )
         val local = isLocalDomain(domain)
         val validated = if (local) {
             resolution?.ips.orEmpty()

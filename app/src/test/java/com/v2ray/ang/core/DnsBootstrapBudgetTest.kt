@@ -18,21 +18,45 @@ class DnsBootstrapBudgetTest {
     @Test
     fun aBlockedResolverCannotStackTimeoutsBeyondTheBudget() {
         var now = 0L
-        val asked = mutableListOf<String>()
+        val asked = mutableListOf<Pair<String, Long>>()
         val plan = DnsBootstrapPolicy.plan(
             entries = listOf(entry("a.example"), entry("b.example"), entry("c.example")),
             now = { now },
             budgetMs = DnsBootstrapPolicy.DEFAULT_LOOKUP_BUDGET_MS,
-            lookup = { host ->
-                asked.add(host)
-                now += 1_200L
+            perLookupMs = DnsBootstrapPolicy.DEFAULT_LOOKUP_BUDGET_MS,
+            lookup = { host, timeoutMs ->
+                asked.add(host to timeoutMs)
+                // The blocked resolver consumes exactly the window it was given.
+                now += timeoutMs
                 null
             },
         )
-        // Two 1.2 s attempts fit the 2 s budget; the third is reported unresolved without a lookup.
-        assertEquals(listOf("a.example", "b.example"), asked)
+        // V2-DNS-004: the first lookup gets the whole 2.5 s; the other hosts are reported unresolved without a
+        // lookup at all, so a blocked resolver can never stack its timeouts.
+        assertEquals(listOf("a.example" to DnsBootstrapPolicy.DEFAULT_LOOKUP_BUDGET_MS), asked)
         assertEquals(listOf("a.example", "b.example", "c.example"), plan.unresolvedHosts)
         assertTrue(plan.pins.isEmpty())
+        assertEquals(DnsBootstrapPolicy.DEFAULT_LOOKUP_BUDGET_MS, now)
+    }
+
+    @Test
+    fun theDefaultBudgetCoversAllFourTiersAndLeavesRoomForTheSystemFallback() {
+        // V2-DNS-004: four tiers of the report, no new resolver invented.
+        val tiers = com.v2ray.ang.AppConfig.DNS_BOOTSTRAP_TIERS
+        assertEquals(4, tiers.size)
+        assertTrue(tiers.all { it.size >= 2 })
+        // 3/4 of the default lookup is the domestic window; it must cover 4 × ROUND_MS (1 600 ms) plus a TCP try.
+        val domestic = DnsBootstrapPolicy.domesticBudget(DnsBootstrapPolicy.DEFAULT_LOOKUP_BUDGET_MS)
+        val tiersWorstCase = tiers.size * BootstrapDns.ROUND_MS
+        assertTrue(
+            "domestic window $domestic ms must cover ${tiers.size} tiers ($tiersWorstCase ms)",
+            domestic >= tiersWorstCase,
+        )
+        // The platform resolver keeps a real share of the lookup.
+        assertTrue(domestic < DnsBootstrapPolicy.DEFAULT_LOOKUP_BUDGET_MS)
+        assertTrue(DnsBootstrapPolicy.DEFAULT_LOOKUP_BUDGET_MS - domestic >= 500L)
+        // Documented ceiling for the bootstrap delay.
+        assertTrue(DnsBootstrapPolicy.DEFAULT_LOOKUP_BUDGET_MS <= 2_500L)
     }
 
     @Test

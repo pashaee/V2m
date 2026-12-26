@@ -82,10 +82,15 @@ internal object DnsBootstrapPolicy {
 
     /**
      * Share of one lookup's timeout the domestic bootstrap path may spend; the rest stays for the system
-     * resolver fallback in `HttpUtil`. Kept as a factor so the budget arithmetic lives in one place.
+     * resolver fallback in `HttpUtil`.
+     *
+     * V2-DNS-004 budget arithmetic: 3/4 of [DEFAULT_LOOKUP_BUDGET_MS] (2 500 ms) = 1 875 ms for the domestic
+     * path. Four UDP tiers cost at most 4 × `BootstrapDns.ROUND_MS` (400 ms) = 1 600 ms, which leaves 275 ms for
+     * one bounded TCP attempt on the first tier, and the remaining 625 ms of the lookup for the platform
+     * resolver. A lone blocked resolver therefore cannot push the start past 2.5 s.
      */
-    const val DOMESTIC_BUDGET_NUM = 2
-    const val DOMESTIC_BUDGET_DEN = 3
+    const val DOMESTIC_BUDGET_NUM = 3
+    const val DOMESTIC_BUDGET_DEN = 4
 
     /** How long [BootstrapDns] may spend on one host when the whole lookup is bounded by [timeoutMs]. */
     fun domesticBudget(timeoutMs: Long): Long = timeoutMs * DOMESTIC_BUDGET_NUM / DOMESTIC_BUDGET_DEN
@@ -144,16 +149,16 @@ internal object DnsBootstrapPolicy {
     /**
      * How long the *whole* bootstrap may spend resolving resolver hostnames.
      *
-     * Each lookup is already bounded by `HttpUtil` (1.5 s), but three blocked DoH hosts would still add 4.5 s
-     * to every tunnel start. The budget stops after the first couple of attempts and marks the rest unresolved,
-     * which only means "the local DNS hijack stays off for this start" — the port-53 → proxy rule keeps DNS
-     * working through the tunnel.
+     * V2-DNS-004: raised from 2 s to 2.5 s so the four bootstrap tiers can all be tried. The arithmetic with
+     * the 3/4 domestic share of `HttpUtil` (1 875 ms) is documented on [DOMESTIC_BUDGET_NUM]. The budget stops
+     * after the first attempt and marks the rest unresolved, which only means "the local DNS hijack stays off
+     * for this start" — the port-53 → proxy rule keeps DNS working through the tunnel.
      *
      * The budget is a bound on **this plan's caller-visible waiting**, not on the whole tunnel start and not on
      * the lifetime of the resolver task: cancelling a future ends the wait, but `InetAddress.getAllByName` may
      * keep running in its background thread until the platform returns.
      */
-    const val DEFAULT_LOOKUP_BUDGET_MS = 2_000L
+    const val DEFAULT_LOOKUP_BUDGET_MS = 2_500L
 
     /**
      * Builds the bootstrap plan for the configured resolvers.
