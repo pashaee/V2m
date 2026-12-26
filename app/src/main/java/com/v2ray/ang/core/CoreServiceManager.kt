@@ -36,10 +36,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import libv2ray.CoreCallbackHandler
 import libv2ray.CoreController
@@ -61,7 +61,7 @@ object CoreServiceManager {
     private const val MAX_CAPABILITY_FALLBACK_ATTEMPTS = 4
 
     /** Bound for building a config during a handover reload (keeps the blackhole window short). */
-    private const val RELOAD_BUILD_TIMEOUT_MS = 3_000L
+    private const val RELOAD_BUILD_TIMEOUT_MS = 6_000L
 
     private val coreController: CoreController = CoreNativeManager.newCoreController(CoreCallback())
     private val mMsgReceive = ReceiveMessageHandler()
@@ -622,10 +622,15 @@ object CoreServiceManager {
             return false
         }
         if (prebuilt == null) {
-            // The old core keeps running untouched: a failed build must not create a blackhole.
+            // The old core keeps running untouched: a failed build must not create a blackhole. Reporting a
+            // start failure here would show the UI a dead tunnel while it is still up, so the state is
+            // completed as-is and only a running tunnel is announced again.
             LogUtil.e(AppConfig.TAG, "StartCore-Manager: reload build failed/timed out; keeping the running core")
-            lifecycle.completeReload(reloadGeneration, isRunning())
-            MessageHelper.sendMsg2UI(service, AppConfig.MSG_STATE_START_FAILURE, "Config build timed out")
+            val stillRunning = isRunning()
+            lifecycle.completeReload(reloadGeneration, stillRunning)
+            if (stillRunning) {
+                MessageHelper.sendMsg2UI(service, AppConfig.MSG_STATE_RUNNING, lifecycleState().name)
+            }
             return false
         }
 
@@ -672,15 +677,17 @@ object CoreServiceManager {
     /**
      * Builds the runtime config with a hard time bound.
      *
+     * The build itself is blocking (MMKV reads, DNS) and cannot be cancelled mid-call, so it runs on its own
+     * IO coroutine and only the *wait* is bounded: on timeout the caller keeps the running core while the
+     * abandoned build finishes in the background and its result is dropped.
+     *
      * @return the built config, or null on failure/timeout (the caller keeps the running core)
      */
     private fun buildConfigWithWatchdog(service: Service, guid: String): ConfigResult? {
+        val build = managerScope.async(Dispatchers.IO) { CoreConfigManager.getV2rayConfig(service, guid) }
         return try {
-            runBlocking {
-                withTimeoutOrNull(RELOAD_BUILD_TIMEOUT_MS) {
-                    withContext(Dispatchers.IO) { CoreConfigManager.getV2rayConfig(service, guid) }
-                }
-            }?.takeIf { it.status }
+            runBlocking { withTimeoutOrNull(RELOAD_BUILD_TIMEOUT_MS) { build.await() } }
+                ?.takeIf { it.status }
         } catch (e: Exception) {
             LogUtil.w(AppConfig.TAG, "StartCore-Manager: config build failed", e)
             null
