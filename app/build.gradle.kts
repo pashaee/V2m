@@ -1,9 +1,16 @@
 plugins {
-    id("com.google.gms.google-services")
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     id("com.jaredsburrows.license")
+}
+
+// The Firebase config is intentionally not tracked (app/google-services.json was removed in 3f3ba39
+// because it carries project keys). CI writes it from the GOOGLE_SERVICES_JSON secret before building,
+// so the Google Services plugin is applied only when the file is actually present; clean clones and the
+// fdroid flavour build without it.
+if (file("google-services.json").exists()) {
+    apply(plugin = "com.google.gms.google-services")
 }
 
 android {
@@ -14,8 +21,8 @@ android {
         applicationId = "com.v2m.app"
         minSdk = 29
         targetSdk = 37
-        versionCode = 746
-        versionName = "3.0.0"
+        versionCode = 747
+        versionName = "3.1.3"
 
         val abiFilterList = (properties["ABI_FILTERS"] as? String)?.split(';')
         splits {
