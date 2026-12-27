@@ -205,7 +205,10 @@ internal object NetworkTuningStore {
         override fun epoch(): Long = DnsPinStore.currentGeneration()
         override fun read(key: String): String? = MmkvManager.decodeSettingsString(key)
         override fun write(key: String, value: String?) {
-            MmkvManager.encodeSettings(key, value.orEmpty())
+            // SNI-008: `encodeSettings` reports failure with a `false` return, not with an exception. Turning
+            // that into a throw keeps the `Unit` contract of the seam and lets the existing `runCatching`
+            // around every write report `false` instead of a silent success.
+            check(MmkvManager.encodeSettings(key, value.orEmpty())) { "Pointer cache write failed" }
         }
     }
 

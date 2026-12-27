@@ -10,6 +10,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.io.File
 
 /**
  * DECOY-PTR: the per-network cache of the pointer answer.
@@ -206,6 +207,46 @@ class DecoyPtrCacheTest {
         assertFalse(
             "an uncapped/zero TTL is never stored",
             NetworkTuningStore.saveDecoyPtr(netA, pointer, "decoy.example.com", AppConfig.DECOY_PTR_TTL_CAP_MS + 1, t0),
+        )
+    }
+
+    // ── SNI-008: a failed cache write is reported, never assumed ────────────────────────────────────────────
+
+    /** A storage that refuses every write, the way a failing MMKV write does. */
+    private class FailingDecoyPtrStorage : NetworkTuningStore.DecoyPtrStorage {
+        override fun read(key: String): String? = null
+        override fun write(key: String, value: String?) = error("pointer cache write failed")
+    }
+
+    private fun source(relative: String): String {
+        val found = generateSequence(File("").absoluteFile) { it.parentFile }
+            .map { File(it, relative) }
+            .firstOrNull { it.isFile }
+        assertTrue("$relative must be reachable from the test working directory", found != null)
+        return found!!.readText().replace("\r\n", "\n")
+    }
+
+    @Test
+    fun aFailingStorageNeverBreaksTheCurrentAnswer() {
+        NetworkTuningStore.useDecoyPtrStorageForTest(FailingDecoyPtrStorage())
+        install(DecoySniResolver.Reply.Alias("decoy.example.com", 300))
+
+        assertEquals(
+            "the current build still gets its answer",
+            "decoy.example.com",
+            DecoySniResolver.resolve(netA, t0),
+        )
+        assertFalse(NetworkTuningStore.saveDecoyPtr(netA, pointer, "decoy.example.com", 60_000, t0))
+        // Dropping a cache that cannot be written must not throw either.
+        NetworkTuningStore.invalidateDecoyPtr(netA, pointer)
+    }
+
+    @Test
+    fun theAdapterReportsAFailedWriteInsteadOfPretendingSuccess() {
+        val store = source("app/src/main/java/com/v2ray/ang/core/NetworkTuningStore.kt")
+        assertTrue(
+            "a false return of encodeSettings must become a failure, not a silent success",
+            store.contains("check(MmkvManager.encodeSettings(key, value.orEmpty())) { \"Pointer cache write failed\" }"),
         )
     }
 }
