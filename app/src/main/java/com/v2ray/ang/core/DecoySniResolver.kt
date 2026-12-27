@@ -474,6 +474,11 @@ private object UdpDecoyDnsTransport : DecoySniResolver.Transport {
 
         return try {
             DatagramSocket().use { socket ->
+                // SNI-003: a decoy query must not enter the tunnel it is helping to build, so the socket is
+                // protected before it is connected or sent on. Unlike the best-effort bootstrap path
+                // ([BootstrapDns.protect] swallows a failing protector) this caller lets the failure abort the
+                // lookup: an unprotected decoy query would be answered by the module that is starting.
+                BootstrapDns.socketProtector?.invoke(socket)
                 socket.connect(InetAddress.getByName(server), DNS_PORT)
 
                 val cnameId = randomId()

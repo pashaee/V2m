@@ -108,7 +108,9 @@ class CoreVpnService : VpnService(), ServiceControl {
         BootstrapDns.socketProtector = { socket ->
             when (socket) {
                 is Socket -> runCatching { protect(socket) }
-                is DatagramSocket -> runCatching { protect(socket) }
+                // SNI-003: a failed protect must be visible to the caller. Only the decoy lookup turns it into
+                // an aborted query; the bootstrap path keeps its best-effort contract (it wraps the call).
+                is DatagramSocket -> check(protect(socket)) { "VPN protection unavailable" }
             }
         }
     }
