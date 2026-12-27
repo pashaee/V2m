@@ -81,29 +81,33 @@ internal object Decoy222CapabilityProbe {
     private const val CHUNK_SIZE = 1 shl 20
 
     /**
-     * Ensures a verdict exists for the running core and returns it (`null` when it could not be decided).
+     * Ensures a verdict exists for the running core build and returns it (`null` when it could not be decided).
      *
-     * Called from [CoreNativeManager.initCoreEnv] right after the core version is cached.
+     * Called from [CoreNativeManager.initCoreEnv] with the version the native library just reported. The verdict
+     * is keyed to the **build identity** (`version:updateTime:fileLength`) of the installed library, so a swapped
+     * `.aar` or a reinstalled package is always a cold start instead of inheriting an old answer. A missing,
+     * unreadable or empty library, an unknown live version and a missing install timestamp all stay `null`
+     * ("unknown"), which the builder treats as "do not emit".
      */
-    fun ensureVerdict(context: Context?): Boolean? {
-        try {
+    fun ensureVerdict(context: Context?, liveVersion: String): Boolean? {
+        CoreConfigCapabilities.bindDecoyBuild(null)
+        val version = CapabilityKeyCodec.sanitizeVersion(liveVersion)
+        if (context == null || version == CapabilityKeyCodec.UNKNOWN_VERSION) return null
+        return try {
+            val dir = context.applicationInfo?.nativeLibraryDir ?: return null
+            val file = File(dir, CORE_LIBRARY_NAME)
+            if (!file.isFile || !file.canRead() || file.length() <= 0L) return null
+            val update = com.v2ray.ang.util.AppManagerUtil.getLastUpdateTime(context)
+            if (update <= 0L) return null
+            val identity = "$version:$update:${file.length()}"
+            CoreConfigCapabilities.bindDecoyBuild(identity)
             CoreConfigCapabilities.isDecoy222Supported()?.let { return it }
-            if (context == null) return null
-            // A verdict keyed to "unknown" could never match a real core and would hide a later probe.
-            if (CoreConfigCapabilities.currentVersion() == CapabilityKeyCodec.UNKNOWN_VERSION) return null
-            val library = context.applicationInfo?.nativeLibraryDir
-                ?.let { File(it, CORE_LIBRARY_NAME) }
-            val supported = containsMarker(library)
+            val supported = scanMarker(file) ?: return null
             CoreConfigCapabilities.markDecoy222(supported)
-            LogUtil.d(AppConfig.TAG, "Decoy222CapabilityProbe: bundled core probe -> supported=$supported")
-            return supported
-        } catch (t: Throwable) {
-            LogUtil.w(
-                AppConfig.TAG,
-                "Decoy222CapabilityProbe: probe failed (${t.javaClass.simpleName}); no verdict",
-                t
-            )
-            return null
+            supported
+        } catch (_: Exception) {
+            CoreConfigCapabilities.bindDecoyBuild(null)
+            null
         }
     }
 
@@ -113,28 +117,42 @@ internal object Decoy222CapabilityProbe {
      * @return `false` for a missing/unreadable file — an unproven core must never be assumed to support
      *         the dialect.
      */
-    internal fun containsMarker(file: File?): Boolean {
-        if (file == null || !file.isFile || file.length() <= 0L) return false
-        val needle = MARKER.toByteArray(Charsets.US_ASCII)
-        val overlap = needle.size - 1
-        val buffer = ByteArray(CHUNK_SIZE + overlap)
-        var carry = 0
-        try {
+    internal fun containsMarker(file: File?): Boolean = scanMarker(file) == true
+
+    /**
+     * The three-way scan behind [containsMarker].
+     *
+     * @return `true` when [MARKER] was found, `false` when the whole file was read and does not carry it, and
+     *         `null` when the file is missing/unreadable/empty or the read did not reach the end — "unknown" is
+     *         never stored as "unsupported".
+     */
+    internal fun scanMarker(file: File?): Boolean? {
+        return try {
+            if (file == null || !file.isFile || !file.canRead()) return null
+            val length = file.length()
+            if (length <= 0L) return null
+            val needle = MARKER.toByteArray(Charsets.US_ASCII)
+            val overlap = needle.size - 1
+            val buffer = ByteArray(CHUNK_SIZE + overlap)
+            var carry = 0
+            var count = 0L
             FileInputStream(file).use { input ->
                 while (true) {
                     val read = input.read(buffer, carry, CHUNK_SIZE)
-                    if (read <= 0) break
+                    if (read < 0) break
+                    if (read == 0) return null
+                    count += read
                     val limit = carry + read
-                    if (indexOf(buffer, limit, needle) >= 0) return true
                     // Keep the tail so a marker split across two chunks is still found.
+                    if (indexOf(buffer, limit, needle) >= 0) return true
                     carry = minOf(overlap, limit)
                     System.arraycopy(buffer, limit - carry, buffer, 0, carry)
                 }
             }
-        } catch (t: Throwable) {
-            return false
+            if (count == length) false else null
+        } catch (_: Exception) {
+            null
         }
-        return false
     }
 
     private fun indexOf(haystack: ByteArray, limit: Int, needle: ByteArray): Int {

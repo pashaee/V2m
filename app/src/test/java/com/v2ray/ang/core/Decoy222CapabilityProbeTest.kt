@@ -1,6 +1,8 @@
 package com.v2ray.ang.core
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -49,5 +51,28 @@ class Decoy222CapabilityProbeTest {
         val library = temporaryFolder.newFile("libgojni.so")
         library.writeBytes(prefix + marker + ByteArray(4096) { 'b'.code.toByte() })
         assertTrue(Decoy222CapabilityProbe.containsMarker(library))
+    }
+
+    // ── SNI-004: a scan that could not read the file is "unknown", never "unsupported" ─────────────────────
+
+    @Test
+    fun aMissingOrEmptyLibraryScansAsUnknown() {
+        assertNull(Decoy222CapabilityProbe.scanMarker(null))
+        assertNull(Decoy222CapabilityProbe.scanMarker(File(temporaryFolder.root, "libgojni.so")))
+        assertNull(Decoy222CapabilityProbe.scanMarker(temporaryFolder.newFile("empty.so")))
+    }
+
+    @Test
+    fun aCompletelyReadLibraryWithoutTheMarkerScansAsUnsupported() {
+        val library = temporaryFolder.newFile("libgojni.so")
+        library.writeText("dialMode;ttl;oob;happyEyeballs;tcpUserTimeout")
+        assertEquals(false, Decoy222CapabilityProbe.scanMarker(library))
+    }
+
+    @Test
+    fun aCompletelyReadLibraryCarryingTheMarkerScansAsSupported() {
+        val library = temporaryFolder.newFile("libgojni.so")
+        library.writeText("\u0000dialMode\u0000${Decoy222CapabilityProbe.MARKER}.auto.example.com\u0000")
+        assertEquals(true, Decoy222CapabilityProbe.scanMarker(library))
     }
 }

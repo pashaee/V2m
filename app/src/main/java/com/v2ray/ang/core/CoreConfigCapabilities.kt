@@ -63,15 +63,45 @@ internal object CoreConfigCapabilities {
         markSupported(CapabilityKeyCodec.CAP_VLESS_UDP443, supported)
 
     /**
-     * `null` means "never probed against this core build".
+     * `null` means "no build bound / never probed for this core build".
      *
      * Unlike the two knobs above this verdict is **not** emitted optimistically: a core that does not know
      * `Decoy222.*` rejects the whole config, so the app only writes the dialMode once this reads `true`.
+     *
+     * Keyed by the *build identity* rather than the version alone: [bindDecoyBuild] is called by the probe with
+     * `version:updateTime:fileLength`, so a same-version reinstall does not inherit an answer. Without a bound
+     * dependency the answer is always `null`.
      */
-    fun isDecoy222Supported(): Boolean? = isSupported(CapabilityKeyCodec.CAP_DECOY222)
+    fun isDecoy222Supported(): Boolean? {
+        val key = decoyKey ?: return null
+        if (rejectedKey == key) return false
+        return runCatching {
+            when (MmkvManager.decodeSettingsString(key)) {
+                SUPPORTED -> true
+                UNSUPPORTED -> false
+                else -> null
+            }
+        }.getOrNull()
+    }
 
-    fun markDecoy222(supported: Boolean) =
-        markSupported(CapabilityKeyCodec.CAP_DECOY222, supported)
+    fun markDecoy222(supported: Boolean) {
+        val key = decoyKey ?: return
+        // A rejected build stays rejected for the rest of this process even when the write below fails.
+        if (!supported) rejectedKey = key
+        if (supported && rejectedKey == key) return
+        runCatching { MmkvManager.encodeSettings(key, if (supported) SUPPORTED else UNSUPPORTED) }
+    }
+
+    /** The core build the decoy verdict is keyed to; the probe sets it, a failed probe clears it. */
+    @Volatile
+    private var decoyKey: String? = null
+
+    @Volatile
+    private var rejectedKey: String? = null
+
+    fun bindDecoyBuild(identity: String?) {
+        decoyKey = identity?.let { CapabilityKeyCodec.key(it, CapabilityKeyCodec.CAP_DECOY222) }
+    }
 
     /**
      * `true` only when the running core proved it accepts the key.

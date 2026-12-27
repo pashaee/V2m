@@ -35,11 +35,11 @@ object CoreNativeManager {
                 Libv2ray.initCoreEnv(assetPath, deviceId)
                 LogUtil.i(AppConfig.TAG, "V2Ray core environment initialized successfully")
                 // Cache the version for the UI process: About/CheckUpdate must not load libgojni themselves.
-                cacheCoreVersion()
-                // DECOY phase: decide the version-keyed `decoy222` capability once per core build (a plain
+                val liveVersion = cacheCoreVersion()
+                // DECOY phase: decide the build-keyed `decoy222` capability once per core build (a plain
                 // file scan of the installed library, no core start) so config generation knows whether it
                 // may emit `sockopt.dialMode = "Decoy222.auto.…"`.
-                Decoy222CapabilityProbe.ensureVerdict(context)
+                Decoy222CapabilityProbe.ensureVerdict(context, liveVersion)
             } catch (e: Exception) {
                 LogUtil.e(AppConfig.TAG, "Failed to initialize V2Ray core environment", e)
                 initialized.set(false)
@@ -52,16 +52,22 @@ object CoreNativeManager {
 
     /**
      * Stores the core version in MMKV so screens can display it without touching the native library.
+     *
+     * @return the version the running library reported, or [CapabilityKeyCodec.UNKNOWN_VERSION] when it could not
+     *         be read — a failing probe must never escape into [initCoreEnv] and undo the initialisation.
      */
-    private fun cacheCoreVersion() {
-        try {
-            val version = getLibVersion()
-            if (version.isNotBlank() && version != "Unknown") {
-                MmkvManager.encodeSettings(AppConfig.PREF_CORE_VERSION, version)
-            }
+    private fun cacheCoreVersion(): String {
+        val version = try {
+            getLibVersion()
         } catch (e: Exception) {
             LogUtil.w(AppConfig.TAG, "Failed to cache core version", e)
+            return CapabilityKeyCodec.UNKNOWN_VERSION
         }
+        if (CapabilityKeyCodec.sanitizeVersion(version) != CapabilityKeyCodec.UNKNOWN_VERSION) {
+            runCatching { MmkvManager.encodeSettings(AppConfig.PREF_CORE_VERSION, version) }
+                .onFailure { LogUtil.w(AppConfig.TAG, "Failed to cache core version", it) }
+        }
+        return version
     }
 
     fun reconcileBrowserDialer(dialerAddr: String) {
