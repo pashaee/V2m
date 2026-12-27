@@ -188,26 +188,12 @@ internal object DecoySniResolver {
     // ── The resolver chain ──────────────────────────────────────────────────────────────────────────────────
 
     /**
-     * Configured addresses that belong to one network operator.
-     *
-     * SNI-002: the two `217.218.0.0/16` addresses of the primary tier are the same operator, so they cannot
-     * confirm each other — the answer of one is not independent evidence for the answer of the other.
-     */
-    private val OPERATOR_GROUPS = listOf(
-        listOf("217.218.155.155", "217.218.127.127"),
-    )
-
-    /** The operator [server] belongs to; an address outside a known group is its own operator. */
-    private fun operatorOf(server: String): String =
-        OPERATOR_GROUPS.firstOrNull { server in it }?.first() ?: server
-
-    /**
      * Asks the configured resolvers until two **different operators** name the same target.
      *
      * SNI-002: a single answer is never authoritative — one operator (or one injected packet on its path) must
-     * not be able to choose the decoy. Votes are counted per operator, the lowest TTL of the agreeing answers
-     * wins, and the chain stops as soon as agreement has become impossible, so a blocked chain cannot cost the
-     * whole budget. The target is never logged.
+     * not be able to choose the decoy. Votes are counted per operator ([ResolverOperators]), the lowest TTL of
+     * the agreeing answers wins, and the chain stops as soon as agreement has become impossible, so a blocked
+     * chain cannot cost the whole budget. The target is never logged.
      */
     private fun queryChain(): Answer? {
         val startedAt = System.nanoTime()
@@ -217,11 +203,11 @@ internal object DecoySniResolver {
         val votes = mutableMapOf<String, Long>()
         val voters = mutableSetOf<String>()
         for ((index, server) in servers.withIndex()) {
-            val operator = operatorOf(server)
+            val operator = ResolverOperators.operatorOf(server)
             // One vote per operator: a second address of an operator that already voted adds nothing.
             if (operator in voters) continue
             // A confirmation needs two different operators; with fewer left, agreement is impossible.
-            if (votes.isEmpty() && servers.drop(index).map { operatorOf(it) }.distinct().size < 2) break
+            if (votes.isEmpty() && servers.drop(index).map { ResolverOperators.operatorOf(it) }.distinct().size < 2) break
             val timeout = minOf(AppConfig.DECOY_RESOLVE_TIMEOUT_MS, left())
             if (timeout <= 0L) break
             val reply = try {

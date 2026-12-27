@@ -99,13 +99,16 @@ internal object DnsBootstrapPolicy {
         answers.map { it.copy(ips = validPins(it.ips)) }.filter { it.ips.isNotEmpty() }
 
     /**
-     * True when two independent resolvers already returned a common address, so a racing round can stop
-     * early instead of waiting out its whole window (V2-DNS-001).
+     * True when two independent operators already returned a common address, so a racing round can stop early
+     * instead of waiting out its whole window (V2-DNS-001).
+     *
+     * C-002: "independent" is counted per operator ([ResolverOperators]), not per address. Two addresses of one
+     * operator returning the same answer are one vote and may not stop the round or confirm anything.
      */
     fun hasAgreement(answers: List<ResolverAnswer>): Boolean {
         val list = cleaned(answers)
         for (i in list.indices) for (j in i + 1 until list.size) {
-            if (list[i].server == list[j].server) continue
+            if (ResolverOperators.sameOperator(list[i].server, list[j].server)) continue
             if (list[i].ips.any { it in list[j].ips }) return true
         }
         return false
@@ -113,17 +116,20 @@ internal object DnsBootstrapPolicy {
 
     /**
      * Cross-validates answers from independent resolvers (extends ME-03 beyond bogon).
-     * Accept an IP only when two independent resolvers agree, or when it is the sole
+     * Accept an IP only when two independent **operators** agree, or when it is the sole
      * available answer and carries no CNAME chain.
+     *
+     * C-002: the sole-answer branch is chosen by the number of operators as well, so two addresses of one
+     * operator are treated exactly like a single unconfirmed resolver — never like two agreeing resolvers.
      */
     fun crossValidate(answers: List<ResolverAnswer>): List<String> {
         val list = cleaned(answers)
-        if (list.size < 2) {
+        if (ResolverOperators.distinctOperatorCount(list.map { it.server }) < 2) {
             return list.filter { !it.hadCnameChain }.flatMap { it.ips }.distinct()
         }
         val accepted = mutableSetOf<String>()
         for (i in list.indices) for (j in list.indices) {
-            if (i == j || list[i].server == list[j].server) continue
+            if (i == j || ResolverOperators.sameOperator(list[i].server, list[j].server)) continue
             accepted += list[i].ips intersect list[j].ips
         }
         return accepted.toList()
