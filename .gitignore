@@ -19,6 +19,8 @@ local.properties
 # future push cannot bring back what the owner deleted on the web.
 # ---------------------------------------------------------------
 /audit-v2m/
+# C-001: working notes, reports and build logs stay local (redacted docs, never pushed).
+/audit/
 /_imports_map.txt
 /kotlin_file_list.txt
 /manifest_path.txt
