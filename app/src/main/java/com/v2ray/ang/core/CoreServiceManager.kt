@@ -315,107 +315,59 @@ object CoreServiceManager {
         }
     }
 
-    /**
-     * Starts the core and, if it refuses to start because of an unproven config knob, retries once without it.
-     *
-     * Only two knobs are unproven for this core build (see `CORE_CAPABILITY_AUDIT.md`): `dns.queryStrategy`
-     * values and the `-udp443` flow variant. The DECOY phase adds the `Decoy222` dialMode as a third one.
-     * Each is tried optimistically once, then gated by the verdict that is cached in [CoreConfigCapabilities],
-     * so a profile can never stay unbootable because of them.
-     *
-     * DECOY-PTR: before the decoy dialMode is dropped, the pointer cache is invalidated and resolved **once**
-     * again (the owner may have just changed the CNAME target). The refresh is one-shot
-     * ([decoyRefreshed]) and does not add an attempt; the bounded capability budget below is unchanged.
-     */
+    /** Bounded start; only the builder can supply a reversible global override. */
     private fun startLoopWithCapabilityFallback(
         service: Service,
         guid: String,
         tunFd: Int,
         attempt: Int,
         initial: ConfigResult? = null,
-        decoyRefreshed: Boolean = false,
+        omitGlobal: Boolean = false,
     ) {
         val result = initial ?: CoreConfigManager.getV2rayConfig(service, guid)
-        if (BuildConfig.DEBUG) {
-            LogUtil.d(AppConfig.TAG, result.content)
+        if (!result.status) error(result.errorMessage.ifBlank { "Failed to get V2Ray config" })
+        val strip = result.withoutGlobalDecoy
+        val content = if (omitGlobal && strip != null) strip.value else result.content
+        val canRetry = attempt < MAX_CAPABILITY_FALLBACK_ATTEMPTS && !isStopping.get()
+        val canStrip = !omitGlobal && strip != null && canRetry
+        var explicitRejection = false
+        try {
+            coreController.startLoop(content, tunFd)
+        } catch (e: Exception) {
+            if (!canStrip || isRunning() || isStopping.get() ||
+                !e.message.orEmpty().contains("unsupported dialMode: Decoy222.auto.", ignoreCase = true)
+            ) throw e
+            explicitRejection = true
         }
-        if (!result.status) {
-            error(result.errorMessage.ifBlank { "Failed to get V2Ray config" })
-        }
-
-        coreController.startLoop(result.content, tunFd)
         if (isRunning()) {
             // The config that just started proves every optimistically emitted knob it contains.
-            if (result.content.contains("\"queryStrategy\"")) {
-                CoreConfigCapabilities.markDnsQueryStrategy(true)
-            }
-            if (result.content.contains("xtls-rprx-vision-udp443")) {
-                CoreConfigCapabilities.markVlessUdp443(true)
-            }
+            if (content.contains("\"queryStrategy\"")) CoreConfigCapabilities.markDnsQueryStrategy(true)
+            if (content.contains("xtls-rprx-vision-udp443")) CoreConfigCapabilities.markVlessUdp443(true)
             return
         }
-
-        if (attempt >= MAX_CAPABILITY_FALLBACK_ATTEMPTS) {
-            error("Core failed to start")
+        if (!canRetry || isStopping.get()) error("Core failed to start")
+        if (canStrip) {
+            // A silent refusal proves nothing about the core, so only an explicit rejection of this dialect
+            // becomes a permanent verdict; either way one attempt runs without the global override.
+            if (explicitRejection) CoreConfigCapabilities.markDecoy222(false)
+            LogUtil.w(AppConfig.TAG, "Retrying without the global dial mode")
+            startLoopWithCapabilityFallback(service, guid, tunFd, attempt + 1, result, omitGlobal = true)
+            return
         }
-
-        if (result.content.contains("\"queryStrategy\"") &&
+        if (content.contains("\"queryStrategy\"") &&
             CoreConfigCapabilities.isDnsQueryStrategySupported() != false
         ) {
-            LogUtil.w(
-                AppConfig.TAG,
-                "StartCore-Manager: core rejected the config, retrying without dns.queryStrategy"
-            )
             CoreConfigCapabilities.markDnsQueryStrategy(false)
-            startLoopWithCapabilityFallback(
-                service, guid, tunFd, attempt + 1, decoyRefreshed = decoyRefreshed
-            )
+            startLoopWithCapabilityFallback(service, guid, tunFd, attempt + 1, omitGlobal = omitGlobal)
             return
         }
-
-        if (result.content.contains("xtls-rprx-vision-udp443") &&
+        if (content.contains("xtls-rprx-vision-udp443") &&
             CoreConfigCapabilities.isVlessUdp443Supported() != false
         ) {
-            LogUtil.w(
-                AppConfig.TAG,
-                "StartCore-Manager: core rejected the config, retrying with plain xtls-rprx-vision"
-            )
             CoreConfigCapabilities.markVlessUdp443(false)
-            startLoopWithCapabilityFallback(
-                service, guid, tunFd, attempt + 1, decoyRefreshed = decoyRefreshed
-            )
+            startLoopWithCapabilityFallback(service, guid, tunFd, attempt + 1, omitGlobal = omitGlobal)
             return
         }
-
-        // DECOY phase: the dialMode itself is the acceptance check. A core that refuses `Decoy222.*` (or this
-        // dialect variant) can never be handed it again — the verdict is version-keyed, so a later `.aar`
-        // swap re-probes instead of inheriting this answer.
-        if (result.content.contains("Decoy222.") &&
-            CoreConfigCapabilities.isDecoy222Supported() != false
-        ) {
-            // DECOY-PTR safety net: the cached CNAME answer may be stale/broken (the owner may have just
-            // changed the record), so forget it and resolve once more before giving the decoy up. One shot,
-            // no loop; the refreshed answer is what the next build after a re-probe would use.
-            if (!decoyRefreshed) {
-                val networkKey = NetworkEnvironment.currentKey(service)
-                DecoySniResolver.refresh(networkKey)
-                LogUtil.w(
-                    AppConfig.TAG,
-                    "StartCore-Manager: decoy start failed; refreshed the pointer cache once " +
-                            "(${NetworkIdentity.redact(networkKey)})"
-                )
-            }
-            LogUtil.w(
-                AppConfig.TAG,
-                "StartCore-Manager: core rejected the config, retrying without the Decoy222 dialMode"
-            )
-            CoreConfigCapabilities.markDecoy222(false)
-            startLoopWithCapabilityFallback(
-                service, guid, tunFd, attempt + 1, decoyRefreshed = true
-            )
-            return
-        }
-
         error("Core failed to start")
     }
 

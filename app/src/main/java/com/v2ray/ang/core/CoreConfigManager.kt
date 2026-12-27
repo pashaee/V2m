@@ -929,11 +929,19 @@ object CoreConfigManager {
      * Serialize a runtime configuration into a standard result object.
      */
     private fun toConfigResult(configContext: CoreConfigContext, v2rayConfig: V2rayConfig): ConfigResult {
-        return ConfigResult(
-            status = true,
-            guid = configContext.guid,
-            content = FinalMaskSanitizer.sanitizeConfigJson(JsonUtil.toJsonPretty(v2rayConfig))
-        )
+        fun render() = FinalMaskSanitizer.sanitizeConfigJson(JsonUtil.toJsonPretty(v2rayConfig))
+        val result = ConfigResult(true, configContext.guid, render())
+        if (v2rayConfig.outbounds.any { outbound ->
+                val opt = outbound.streamSettings?.sockopt
+                opt?.globalDecoy222DialMode != null && opt.globalDecoy222DialMode == opt.dialMode
+            }) {
+            // SNI-005: a lazy single-use strip over this build's own model, never over user/custom JSON.
+            result.withoutGlobalDecoy = lazy {
+                stripGlobalDecoy222(v2rayConfig.outbounds)
+                render()
+            }
+        }
+        return result
     }
 
     /**
