@@ -334,8 +334,15 @@ object CoreServiceManager {
         try {
             coreController.startLoop(content, tunFd)
         } catch (e: Exception) {
-            if (!canStrip || isRunning() || isStopping.get() ||
-                !e.message.orEmpty().contains("unsupported dialMode: Decoy222.auto.", ignoreCase = true)
+            // C-004: ownership, not the exact wording of the core's message, decides the one bounded retry.
+            if (!DecoyFallbackDecision.isOwnedDialModeRejection(
+                    message = e.message,
+                    content = content,
+                    hasOwnedOverride = strip != null,
+                    canStrip = canStrip,
+                    running = isRunning(),
+                    stopping = isStopping.get(),
+                )
             ) throw e
             explicitRejection = true
         }

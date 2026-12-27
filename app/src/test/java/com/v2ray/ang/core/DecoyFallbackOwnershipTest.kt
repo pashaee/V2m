@@ -76,8 +76,16 @@ class DecoyFallbackOwnershipTest {
     fun theBoundedStartDropsOnlyAnExplicitRejectionOfItsOwnDialMode() {
         val manager = source("app/src/main/java/com/v2ray/ang/core/CoreServiceManager.kt")
         assertTrue(
-            "the rejection of this dialect is the only exception that becomes a verdict",
-            manager.contains("unsupported dialMode: Decoy222.auto."),
+            "the retry decision is taken by the ownership predicate",
+            manager.contains("DecoyFallbackDecision.isOwnedDialModeRejection("),
+        )
+        assertTrue(
+            "the predicate gets the config that was emitted",
+            manager.contains("content = content,"),
+        )
+        assertTrue(
+            "and the override the builder supplied",
+            manager.contains("hasOwnedOverride = strip != null,"),
         )
         assertEquals(
             "a negative decoy verdict is recorded in exactly one place",
@@ -112,5 +120,81 @@ class DecoyFallbackOwnershipTest {
         assertTrue(manager.contains("CoreConfigCapabilities.markDnsQueryStrategy(false)"))
         assertTrue(manager.contains("CoreConfigCapabilities.markVlessUdp443(false)"))
         assertTrue(manager.contains("MAX_CAPABILITY_FALLBACK_ATTEMPTS"))
+    }
+
+    // ── C-004: ownership decides the retry, not the exact suffix of the core's message ─────────────────────
+
+    @Test
+    fun aRejectionOfOurOwnDialModeIsRetriedWhateverItsSuffix() {
+        assertTrue(
+            "a differently worded rejection of our dial mode must still get the one bounded retry",
+            DecoyFallbackDecision.isOwnedDialModeRejection(
+                message = "failed to load config: unsupported dialmode: Decoy222.auto. other-dialect",
+                content = "{\"sockopt\":{\"dialMode\":\"Decoy222.auto.edge.example\"}}",
+                hasOwnedOverride = true,
+                canStrip = true,
+                running = false,
+                stopping = false,
+            ),
+        )
+    }
+
+    @Test
+    fun aRejectionWithoutTheAppsOwnGlobalDialModeIsNotRetried() {
+        assertFalse(
+            "nothing to strip means the refusal is not about our dial mode",
+            DecoyFallbackDecision.isOwnedDialModeRejection(
+                message = "unsupported dialMode: Decoy222.auto.edge.example",
+                content = "{\"sockopt\":{\"dialMode\":\"Decoy222.auto.edge.example\"}}",
+                hasOwnedOverride = false,
+                canStrip = false,
+                running = false,
+                stopping = false,
+            ),
+        )
+        assertFalse(
+            "the emitted config must carry the dial mode this app adds",
+            DecoyFallbackDecision.isOwnedDialModeRejection(
+                message = "unsupported dialMode: Decoy222.auto.edge.example",
+                content = "{\"outbounds\":[]}",
+                hasOwnedOverride = true,
+                canStrip = true,
+                running = false,
+                stopping = false,
+            ),
+        )
+        assertFalse(
+            "an unrelated start error is never a dial-mode rejection",
+            DecoyFallbackDecision.isOwnedDialModeRejection(
+                message = "address already in use",
+                content = "{\"sockopt\":{\"dialMode\":\"Decoy222.auto.edge.example\"}}",
+                hasOwnedOverride = true,
+                canStrip = true,
+                running = false,
+                stopping = false,
+            ),
+        )
+        assertFalse(
+            "a core that is already running is not retried",
+            DecoyFallbackDecision.isOwnedDialModeRejection(
+                message = "unsupported dialMode: Decoy222.auto.edge.example",
+                content = "{\"sockopt\":{\"dialMode\":\"Decoy222.auto.edge.example\"}}",
+                hasOwnedOverride = true,
+                canStrip = true,
+                running = true,
+                stopping = false,
+            ),
+        )
+        assertFalse(
+            "a stop in progress is not retried",
+            DecoyFallbackDecision.isOwnedDialModeRejection(
+                message = "unsupported dialMode: Decoy222.auto.edge.example",
+                content = "{\"sockopt\":{\"dialMode\":\"Decoy222.auto.edge.example\"}}",
+                hasOwnedOverride = true,
+                canStrip = true,
+                running = false,
+                stopping = true,
+            ),
+        )
     }
 }
