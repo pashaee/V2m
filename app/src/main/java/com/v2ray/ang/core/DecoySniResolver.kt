@@ -280,52 +280,61 @@ internal object DecoyDnsWire {
     }
 
     /**
-     * Parses a response for the query `id`: the first CNAME target, or "A/AAAA only", or "unusable".
+     * Parses a response for the query `id`: the CNAME target of [expectedName], or "A/AAAA only", or "unusable".
      *
-     * Compression pointers in names are followed; a foreign ID, a truncated packet, a non-zero RCODE or any
-     * malformed field is [DecoySniResolver.Reply.Failed] (the resolver chain then moves on).
+     * The reply must answer **this** question: one question (QDCOUNT = 1) for [expectedName] and [expectedType]
+     * in class IN, NOERROR, not truncated (the `0xFA4F` mask covers QR, opcode, TC, Z and RCODE). Every record
+     * is bounds-checked, must be class IN, and only records owned by [expectedName] count. A CNAME must consume
+     * its RDATA exactly, must carry a name that passes [DecoySniResolver.normalizeTarget], must not point back at
+     * the question and must not coexist with a second alias or with address records; the same holds in reverse
+     * (an A/AAAA before the alias rejects the reply). Compression pointers must point backwards. Anything else
+     * is [DecoySniResolver.Reply.Failed] and the resolver chain moves on.
      */
-    fun parseReply(bytes: ByteArray?, expectedId: Int): DecoySniResolver.Reply {
-        if (bytes == null || bytes.size < HEADER_SIZE) return DecoySniResolver.Reply.Failed
-        if (u16(bytes, 0) != expectedId) return DecoySniResolver.Reply.Failed
-        val flags = u16(bytes, 2)
-        if (flags and 0x8000 == 0) return DecoySniResolver.Reply.Failed          // not a response
-        if (flags and 0x0200 != 0) return DecoySniResolver.Reply.Failed          // truncated
-        if (flags and 0x000F != 0) return DecoySniResolver.Reply.Failed          // NXDOMAIN/SERVFAIL/…
-
-        val questions = u16(bytes, 4)
-        val answers = u16(bytes, 6)
-        var offset = HEADER_SIZE
-        repeat(questions) {
-            offset = readName(bytes, offset)?.second ?: return DecoySniResolver.Reply.Failed
-            if (offset + 4 > bytes.size) return DecoySniResolver.Reply.Failed
-            offset += 4
-        }
-
-        var addressOnly = false
-        repeat(answers) {
-            offset = readName(bytes, offset)?.second ?: return DecoySniResolver.Reply.Failed
-            if (offset + 10 > bytes.size) return DecoySniResolver.Reply.Failed
+    fun parseReply(
+        bytes: ByteArray?,
+        expectedId: Int,
+        expectedName: String = AppConfig.DECOY_POINTER_DOMAIN,
+        expectedType: Int = TYPE_CNAME,
+    ): DecoySniResolver.Reply {
+        val bad = DecoySniResolver.Reply.Failed
+        if (bytes == null || bytes.size < HEADER_SIZE || u16(bytes, 0) != expectedId) return bad
+        if (expectedType != TYPE_A && expectedType != TYPE_CNAME) return bad
+        if ((u16(bytes, 2) and 0xFA4F) != 0x8000 || u16(bytes, 4) != 1) return bad
+        val name = expectedName.removeSuffix(".").lowercase()
+        val question = readName(bytes, HEADER_SIZE, strict = true) ?: return bad
+        var offset = question.second
+        if (!question.first.equals(name, true) || offset + 4 > bytes.size) return bad
+        if (u16(bytes, offset) != expectedType || u16(bytes, offset + 2) != 1) return bad
+        offset += 4
+        var alias: DecoySniResolver.Reply.Alias? = null
+        var address = false
+        repeat(u16(bytes, 6)) {
+            val owner = readName(bytes, offset, strict = true) ?: return bad
+            offset = owner.second
+            if (offset + 10 > bytes.size || u16(bytes, offset + 2) != 1) return bad
             val type = u16(bytes, offset)
             val ttl = u32(bytes, offset + 4)
-            val dataLength = u16(bytes, offset + 8)
-            val dataStart = offset + 10
-            if (dataStart + dataLength > bytes.size) return DecoySniResolver.Reply.Failed
-
+            val size = u16(bytes, offset + 8)
+            val start = offset + 10
+            offset = start + size
+            if (offset > bytes.size) return bad
+            if (!owner.first.equals(name, true)) return@repeat
             when (type) {
                 TYPE_CNAME -> {
-                    val target = readName(bytes, dataStart)?.first
-                        ?: return DecoySniResolver.Reply.Failed
-                    return DecoySniResolver.Reply.Alias(target, ttl)
+                    val data = readName(bytes, start, strict = true) ?: return bad
+                    if (data.second != offset || alias != null || address) return bad
+                    val target = DecoySniResolver.normalizeTarget(data.first) ?: return bad
+                    if (target == name) return bad
+                    alias = DecoySniResolver.Reply.Alias(target, ttl)
                 }
-
-                TYPE_A -> if (dataLength == 4) addressOnly = true
-                TYPE_AAAA -> if (dataLength == 16) addressOnly = true
+                TYPE_A, TYPE_AAAA -> {
+                    val required = if (type == TYPE_A) 4 else 16
+                    if (size != required || alias != null) return bad
+                    address = true
+                }
             }
-            offset = dataStart + dataLength
         }
-
-        return if (addressOnly) DecoySniResolver.Reply.AddressOnly else DecoySniResolver.Reply.Failed
+        return alias ?: if (address) DecoySniResolver.Reply.AddressOnly else bad
     }
 
     /**
@@ -359,8 +368,15 @@ internal object DecoyDnsWire {
         return false
     }
 
-    /** Reads one (possibly compressed) name; returns the name and the offset just past it in the original stream. */
-    private fun readName(bytes: ByteArray, start: Int): Pair<String, Int>? {
+    /**
+     * Reads one (possibly compressed) name; returns the name and the offset just past it in the original stream.
+     *
+     * `strict` adds the anti-spoofing rules of [parseReply]: pointers must go backwards into an already parsed
+     * region, the name is capped at 253 characters and every label byte must be `[A-Za-z0-9-]`. That charset is
+     * a superset of the lowercase `LABEL` regex [DecoySniResolver.normalizeTarget] applies afterwards (neither
+     * accepts an underscore), so a strict-read name and the accepted target shape agree.
+     */
+    private fun readName(bytes: ByteArray, start: Int, strict: Boolean = false): Pair<String, Int>? {
         val builder = StringBuilder()
         var offset = start
         var next = -1
@@ -375,6 +391,7 @@ internal object DecoyDnsWire {
             if (length and 0xC0 == 0xC0) {
                 if (offset + 1 >= bytes.size) return null
                 val pointer = ((length and 0x3F) shl 8) or (bytes[offset + 1].toInt() and 0xFF)
+                if (strict && pointer !in HEADER_SIZE until offset) return null
                 if (next < 0) next = offset + 2
                 if (++jumps > MAX_POINTER_JUMPS) return null
                 offset = pointer
@@ -383,6 +400,13 @@ internal object DecoyDnsWire {
             if (length and 0xC0 != 0) return null
             if (offset + 1 + length > bytes.size) return null
             if (builder.isNotEmpty()) builder.append('.')
+            if (strict) {
+                if (builder.length + length > 253) return null
+                for (i in offset + 1..offset + length) {
+                    val c = (bytes[i].toInt() and 255).toChar()
+                    if (c !in 'a'..'z' && c !in 'A'..'Z' && c !in '0'..'9' && c != '-') return null
+                }
+            }
             builder.append(String(bytes, offset + 1, length, Charsets.US_ASCII))
             offset += 1 + length
         }
@@ -428,7 +452,7 @@ private object UdpDecoyDnsTransport : DecoySniResolver.Transport {
                     DecoyDnsWire.encodeQuery(cnameId, name, DecoyDnsWire.TYPE_CNAME),
                     remainingMs(),
                 )
-                val parsed = DecoyDnsWire.parseReply(cnameReply, cnameId)
+                val parsed = DecoyDnsWire.parseReply(cnameReply, cnameId, name, DecoyDnsWire.TYPE_CNAME)
                 if (parsed is DecoySniResolver.Reply.Alias) return parsed
 
                 if (remainingMs() <= 0L) return DecoySniResolver.Reply.Failed
@@ -438,7 +462,7 @@ private object UdpDecoyDnsTransport : DecoySniResolver.Transport {
                     DecoyDnsWire.encodeQuery(addressId, name, DecoyDnsWire.TYPE_A),
                     remainingMs(),
                 )
-                DecoyDnsWire.parseReply(addressReply, addressId)
+                DecoyDnsWire.parseReply(addressReply, addressId, name, DecoyDnsWire.TYPE_A)
             }
         } catch (e: Exception) {
             DecoySniResolver.Reply.Failed

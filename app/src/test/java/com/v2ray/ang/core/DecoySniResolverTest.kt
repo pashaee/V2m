@@ -188,6 +188,287 @@ class DecoySniResolverTest {
         assertEquals(1, u16(query, offset + 2))
     }
 
+    // ── SNI-001: the reply must answer this question and carry records it owns ───────────────────────────────
+
+    @Test
+    fun aReplyForAnotherQuestionIsRejected() {
+        val id = 0x3001
+        val bytes = reply(
+            id = id,
+            questionName = alias("other"),
+            answers = listOf(
+                Answer(pointerToQuestion(), DecoyDnsWire.TYPE_CNAME, nameBytes(alias("alt")))
+            ),
+        )
+        assertEquals(DecoySniResolver.Reply.Failed, DecoyDnsWire.parseReply(bytes, id))
+    }
+
+    @Test
+    fun aReplyMustCarryExactlyOneQuestionOfTheAskedTypeAndClass() {
+        val id = 0x3002
+        val target = nameBytes(alias("alt"))
+        fun answer(ownerClass: Int = 1) = listOf(
+            Answer(pointerToQuestion(), DecoyDnsWire.TYPE_CNAME, target, ownerClass = ownerClass)
+        )
+
+        assertTrue(DecoyDnsWire.parseReply(reply(id = id, answers = answer()), id) is DecoySniResolver.Reply.Alias)
+        assertEquals(
+            "two questions",
+            DecoySniResolver.Reply.Failed,
+            DecoyDnsWire.parseReply(reply(id = id, questionCount = 2, answers = answer()), id),
+        )
+        assertEquals(
+            "question class CH",
+            DecoySniResolver.Reply.Failed,
+            DecoyDnsWire.parseReply(reply(id = id, questionClass = 3, answers = answer()), id),
+        )
+        assertEquals(
+            "question type A",
+            DecoySniResolver.Reply.Failed,
+            DecoyDnsWire.parseReply(reply(id = id, questionType = DecoyDnsWire.TYPE_A, answers = answer()), id),
+        )
+        assertEquals(
+            "record class CH",
+            DecoySniResolver.Reply.Failed,
+            DecoyDnsWire.parseReply(reply(id = id, answers = answer(ownerClass = 3)), id),
+        )
+    }
+
+    @Test
+    fun theFlagMaskCoversResponseOpcodeTruncationZAndRcode() {
+        val id = 0x3003
+        val target = nameBytes(alias("alt"))
+        fun status(flags: Int) = DecoyDnsWire.parseReply(
+            reply(
+                id = id,
+                flags = flags,
+                answers = listOf(Answer(pointerToQuestion(), DecoyDnsWire.TYPE_CNAME, target)),
+            ),
+            id,
+        )
+
+        assertTrue("the authoritative bit is ignored", status(0x8580) is DecoySniResolver.Reply.Alias)
+        assertTrue("the authenticated-data bit is ignored", status(0x81A0) is DecoySniResolver.Reply.Alias)
+        assertEquals("QR=0 is not a response", DecoySniResolver.Reply.Failed, status(0x0180))
+        assertEquals("opcode=1", DecoySniResolver.Reply.Failed, status(0x8980))
+        assertEquals("TC=1", DecoySniResolver.Reply.Failed, status(0x8380))
+        assertEquals("Z=1", DecoySniResolver.Reply.Failed, status(0x81C0))
+        assertEquals("RCODE=SERVFAIL", DecoySniResolver.Reply.Failed, status(0x8182))
+    }
+
+    @Test
+    fun aDirectAliasInAnAddressReplyIsAccepted() {
+        val id = 0x3004
+        val target = alias("alt")
+        val bytes = reply(
+            id = id,
+            questionType = DecoyDnsWire.TYPE_A,
+            answers = listOf(Answer(pointerToQuestion(), DecoyDnsWire.TYPE_CNAME, nameBytes(target))),
+        )
+        val parsed = DecoyDnsWire.parseReply(bytes, id, AppConfig.DECOY_POINTER_DOMAIN, DecoyDnsWire.TYPE_A)
+        assertEquals(target, (parsed as DecoySniResolver.Reply.Alias).target)
+        assertEquals(300L, parsed.ttlSeconds)
+    }
+
+    @Test
+    fun aRecordOwnedByAnotherNameIsIgnored() {
+        val id = 0x3005
+        val target = alias("alt")
+        val unrelated = reply(
+            id = id,
+            answers = listOf(
+                Answer(nameBytes(alias("other")), DecoyDnsWire.TYPE_CNAME, nameBytes(target))
+            ),
+        )
+        assertEquals(DecoySniResolver.Reply.Failed, DecoyDnsWire.parseReply(unrelated, id))
+
+        val mixed = reply(
+            id = id,
+            answers = listOf(
+                Answer(nameBytes(alias("other")), DecoyDnsWire.TYPE_CNAME, nameBytes(target)),
+                Answer(pointerToQuestion(), DecoyDnsWire.TYPE_A, byteArrayOf(104, 16, 0, 1)),
+            ),
+        )
+        assertEquals(DecoySniResolver.Reply.AddressOnly, DecoyDnsWire.parseReply(mixed, id))
+    }
+
+    @Test
+    fun anAliasThatPointsAtTheQuestionItselfIsRejected() {
+        val id = 0x3006
+        // A name that passes normalizeTarget, so the self-reference check is the one that rejects it.
+        val name = alias("self")
+        val bytes = reply(
+            id = id,
+            questionName = name,
+            answers = listOf(Answer(pointerToQuestion(), DecoyDnsWire.TYPE_CNAME, nameBytes(name))),
+        )
+        assertEquals(
+            DecoySniResolver.Reply.Failed,
+            DecoyDnsWire.parseReply(bytes, id, name, DecoyDnsWire.TYPE_CNAME),
+        )
+    }
+
+    @Test
+    fun contradictoryOrMixedRecordsAreRejected() {
+        val id = 0x3007
+        val first = nameBytes(alias("first"))
+        val second = nameBytes(alias("second"))
+        fun answers(vararg answer: Answer) = reply(id = id, answers = answer.toList())
+
+        assertEquals(
+            "two different aliases for the same owner",
+            DecoySniResolver.Reply.Failed,
+            DecoyDnsWire.parseReply(
+                answers(
+                    Answer(pointerToQuestion(), DecoyDnsWire.TYPE_CNAME, first),
+                    Answer(pointerToQuestion(), DecoyDnsWire.TYPE_CNAME, second),
+                ),
+                id,
+            ),
+        )
+        assertEquals(
+            "an alias followed by an address for the same owner",
+            DecoySniResolver.Reply.Failed,
+            DecoyDnsWire.parseReply(
+                answers(
+                    Answer(pointerToQuestion(), DecoyDnsWire.TYPE_CNAME, first),
+                    Answer(pointerToQuestion(), DecoyDnsWire.TYPE_A, byteArrayOf(104, 16, 0, 1)),
+                ),
+                id,
+            ),
+        )
+        assertEquals(
+            "an address before the alias",
+            DecoySniResolver.Reply.Failed,
+            DecoyDnsWire.parseReply(
+                answers(
+                    Answer(pointerToQuestion(), DecoyDnsWire.TYPE_A, byteArrayOf(104, 16, 0, 1)),
+                    Answer(pointerToQuestion(), DecoyDnsWire.TYPE_CNAME, first),
+                ),
+                id,
+            ),
+        )
+        assertEquals(
+            "the same alias twice",
+            DecoySniResolver.Reply.Failed,
+            DecoyDnsWire.parseReply(
+                answers(
+                    Answer(pointerToQuestion(), DecoyDnsWire.TYPE_CNAME, first),
+                    Answer(pointerToQuestion(), DecoyDnsWire.TYPE_CNAME, first),
+                ),
+                id,
+            ),
+        )
+    }
+
+    @Test
+    fun aCnameWhoseRdataIsNotExactlyOneNameIsRejected() {
+        val id = 0x3008
+        val target = nameBytes(alias("alt"))
+        assertEquals(
+            "trailing bytes inside RDLENGTH",
+            DecoySniResolver.Reply.Failed,
+            DecoyDnsWire.parseReply(
+                reply(
+                    id = id,
+                    answers = listOf(
+                        Answer(pointerToQuestion(), DecoyDnsWire.TYPE_CNAME, target + byteArrayOf(0, 0))
+                    ),
+                ),
+                id,
+            ),
+        )
+        assertEquals(
+            "RDLENGTH shorter than the encoded name",
+            DecoySniResolver.Reply.Failed,
+            DecoyDnsWire.parseReply(
+                reply(
+                    id = id,
+                    answers = listOf(
+                        Answer(pointerToQuestion(), DecoyDnsWire.TYPE_CNAME, target.copyOf(target.size - 2))
+                    ),
+                ),
+                id,
+            ),
+        )
+    }
+
+    @Test
+    fun aDotInsideALabelIsRejected() {
+        val id = 0x3009
+        val dotted = rawNameBytes(listOf("alt", "chat.gpt", "com"))
+        assertEquals(
+            "a dot inside the alias label",
+            DecoySniResolver.Reply.Failed,
+            DecoyDnsWire.parseReply(
+                reply(
+                    id = id,
+                    answers = listOf(Answer(pointerToQuestion(), DecoyDnsWire.TYPE_CNAME, dotted)),
+                ),
+                id,
+            ),
+        )
+        assertEquals(
+            "a dot inside the owner label",
+            DecoySniResolver.Reply.Failed,
+            DecoyDnsWire.parseReply(
+                reply(
+                    id = id,
+                    answers = listOf(Answer(dotted, DecoyDnsWire.TYPE_CNAME, nameBytes(alias("alt")))),
+                ),
+                id,
+            ),
+        )
+    }
+
+    @Test
+    fun onlyTheFirstHopOfAMultiHopChainIsTheAlias() {
+        val id = 0x300A
+        val middle = alias("middle")
+        val last = alias("last")
+        val bytes = reply(
+            id = id,
+            answers = listOf(
+                Answer(pointerToQuestion(), DecoyDnsWire.TYPE_CNAME, nameBytes(middle)),
+                Answer(nameBytes(middle), DecoyDnsWire.TYPE_CNAME, nameBytes(last)),
+            ),
+        )
+        val parsed = DecoyDnsWire.parseReply(bytes, id)
+        assertEquals(middle, (parsed as DecoySniResolver.Reply.Alias).target)
+    }
+
+    @Test
+    fun aForwardCompressionPointerIsRejected() {
+        val id = 0x300B
+        val target = nameBytes(alias("fwd"))
+        val question = nameBytes(AppConfig.DECOY_POINTER_DOMAIN)
+        val ownerOffset = 12 + question.size + 4
+        // Point the owner at the alias written inside the record's own RDATA, i.e. forward.
+        val rdataOffset = ownerOffset + 2 + 10
+        val out = ByteArrayOutputStream()
+        fun writeU16(value: Int) {
+            out.write((value ushr 8) and 0xFF)
+            out.write(value and 0xFF)
+        }
+        writeU16(id)
+        writeU16(0x8180)
+        writeU16(1)
+        writeU16(1)
+        writeU16(0)
+        writeU16(0)
+        out.write(question)
+        writeU16(DecoyDnsWire.TYPE_CNAME)
+        writeU16(1)
+        out.write(0xC0 or (rdataOffset ushr 8))
+        out.write(rdataOffset and 0xFF)
+        writeU16(DecoyDnsWire.TYPE_CNAME)
+        writeU16(1)
+        out.write(byteArrayOf(0, 0, 0, 60))
+        writeU16(target.size)
+        out.write(target)
+        assertEquals(DecoySniResolver.Reply.Failed, DecoyDnsWire.parseReply(out.toByteArray(), id))
+    }
+
     // ── helpers ─────────────────────────────────────────────────────────────────────────────────────────────
 
     private fun nameBytes(name: String): ByteArray {
@@ -197,6 +478,69 @@ class DecoySniResolverTest {
             out.write(label.toByteArray(Charsets.US_ASCII))
         }
         out.write(0)
+        return out.toByteArray()
+    }
+
+    /** A test name built from a label plus the public default constant, so no name is spelled out here. */
+    private fun alias(label: String): String = "$label.${AppConfig.DEFAULT_DECOY222_SNI}"
+
+    private fun rawNameBytes(labels: List<String>): ByteArray {
+        val out = ByteArrayOutputStream()
+        labels.forEach { label ->
+            out.write(label.length)
+            out.write(label.toByteArray(Charsets.US_ASCII))
+        }
+        out.write(0)
+        return out.toByteArray()
+    }
+
+    private fun pointerToQuestion(): ByteArray = byteArrayOf(0xC0.toByte(), 0x0C.toByte())
+
+    private class Answer(
+        val owner: ByteArray,
+        val type: Int,
+        val rdata: ByteArray,
+        val ttl: Int = 300,
+        val ownerClass: Int = 1,
+    )
+
+    /** Flexible reply builder for the SNI-001 cases (the older [response] stays as it was). */
+    private fun reply(
+        id: Int,
+        answers: List<Answer> = emptyList(),
+        questionName: String = AppConfig.DECOY_POINTER_DOMAIN,
+        questionType: Int = DecoyDnsWire.TYPE_CNAME,
+        questionClass: Int = 1,
+        questionCount: Int = 1,
+        flags: Int = 0x8180,
+    ): ByteArray {
+        val out = ByteArrayOutputStream()
+        fun writeU16(value: Int) {
+            out.write((value ushr 8) and 0xFF)
+            out.write(value and 0xFF)
+        }
+        writeU16(id)
+        writeU16(flags)
+        writeU16(questionCount)
+        writeU16(answers.size)
+        writeU16(0)
+        writeU16(0)
+        repeat(questionCount) {
+            out.write(nameBytes(questionName))
+            writeU16(questionType)
+            writeU16(questionClass)
+        }
+        answers.forEach { answer ->
+            out.write(answer.owner)
+            writeU16(answer.type)
+            writeU16(answer.ownerClass)
+            out.write((answer.ttl ushr 24) and 0xFF)
+            out.write((answer.ttl ushr 16) and 0xFF)
+            out.write((answer.ttl ushr 8) and 0xFF)
+            out.write(answer.ttl and 0xFF)
+            writeU16(answer.rdata.size)
+            out.write(answer.rdata)
+        }
         return out.toByteArray()
     }
 
