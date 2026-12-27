@@ -161,53 +161,80 @@ internal object DecoySniResolver {
      * local/bogon suffix. This mirrors the core's `ValidName` rules (see `CoreOutboundBuilder.decoy222SniOrNull`)
      * and adds the pointer-specific bogon filter.
      */
-    fun isValidTarget(raw: String?): Boolean {
-        val value = raw?.trim()?.removeSuffix(".")?.lowercase() ?: return false
-        if (value.isEmpty() || value.length > MAX_NAME_LENGTH) return false
-        if (!value.contains('.')) return false
-        if (value.any { it.code > 0x7F }) return false
-        if (com.v2ray.ang.util.Utils.isPureIpAddress(value)) return false
-        val labels = value.split('.')
-        if (labels.size < 2) return false
-        if (labels.any { it.isEmpty() || it.length > 63 || !LABEL.matches(it) }) return false
-        val suffix = labels.last()
-        return suffix !in BOGON_SUFFIXES
-    }
+    fun isValidTarget(raw: String?): Boolean = normalizeTarget(raw) != null
 
-    /** Normalizes a CNAME target to the lowercase presentation form the dialMode carries. */
+    /**
+     * Normalizes a CNAME target to the lowercase presentation form the dialMode carries.
+     *
+     * A plain ASCII host name with at least two labels, no IP literal and no local/bogon suffix; the pointer
+     * name itself is never an acceptable target (a record pointing back at the question would turn the
+     * pointer into its own decoy). One pass validates and normalizes, so the checks cannot drift apart.
+     */
     fun normalizeTarget(raw: String?): String? {
-        val value = raw?.trim()?.removeSuffix(".")?.lowercase() ?: return null
-        return value.takeIf { isValidTarget(it) }
+        val text = raw?.trim()?.removeSuffix(".") ?: return null
+        if (text.length !in 1..MAX_NAME_LENGTH || text.any { it.code > 127 }) return null
+        val value = text.lowercase()
+        if (value.equals(AppConfig.DECOY_POINTER_DOMAIN.removeSuffix("."), true)) return null
+        if (com.v2ray.ang.util.Utils.isPureIpAddress(value)) return null
+        val labels = value.split('.')
+        if (labels.size < 2 || labels.last() in BOGON_SUFFIXES) return null
+        return value.takeIf { labels.all { label -> LABEL.matches(label) } }
     }
 
 
     // ── The resolver chain ──────────────────────────────────────────────────────────────────────────────────
 
+    /**
+     * Configured addresses that belong to one network operator.
+     *
+     * SNI-002: the two `217.218.0.0/16` addresses of the primary tier are the same operator, so they cannot
+     * confirm each other — the answer of one is not independent evidence for the answer of the other.
+     */
+    private val OPERATOR_GROUPS = listOf(
+        listOf("217.218.155.155", "217.218.127.127"),
+    )
+
+    /** The operator [server] belongs to; an address outside a known group is its own operator. */
+    private fun operatorOf(server: String): String =
+        OPERATOR_GROUPS.firstOrNull { server in it }?.first() ?: server
+
+    /**
+     * Asks the configured resolvers until two **different operators** name the same target.
+     *
+     * SNI-002: a single answer is never authoritative — one operator (or one injected packet on its path) must
+     * not be able to choose the decoy. Votes are counted per operator, the lowest TTL of the agreeing answers
+     * wins, and the chain stops as soon as agreement has become impossible, so a blocked chain cannot cost the
+     * whole budget. The target is never logged.
+     */
     private fun queryChain(): Answer? {
         val startedAt = System.nanoTime()
-        for (server in AppConfig.DECOY_RESOLVERS) {
-            val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L
-            val remaining = AppConfig.DECOY_RESOLVE_BUDGET_MS - elapsedMs
-            if (remaining <= 0L) break
-            val timeout = minOf(AppConfig.DECOY_RESOLVE_TIMEOUT_MS, remaining)
+        val budget = AppConfig.DECOY_RESOLVE_BUDGET_MS
+        fun left() = budget - (System.nanoTime() - startedAt) / 1_000_000L
+        val servers = AppConfig.DECOY_RESOLVERS.distinct()
+        val votes = mutableMapOf<String, Long>()
+        val voters = mutableSetOf<String>()
+        for ((index, server) in servers.withIndex()) {
+            val operator = operatorOf(server)
+            // One vote per operator: a second address of an operator that already voted adds nothing.
+            if (operator in voters) continue
+            // A confirmation needs two different operators; with fewer left, agreement is impossible.
+            if (votes.isEmpty() && servers.drop(index).map { operatorOf(it) }.distinct().size < 2) break
+            val timeout = minOf(AppConfig.DECOY_RESOLVE_TIMEOUT_MS, left())
+            if (timeout <= 0L) break
             val reply = try {
                 transport.lookup(server, AppConfig.DECOY_POINTER_DOMAIN, timeout)
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 Reply.Failed
             }
-            if (reply is Reply.Alias) {
-                // An invalid answer is not authoritative: the next resolver gets its own turn.
-                normalizeTarget(reply.target)?.let { target ->
-                    return Answer(target, reply.ttlSeconds.coerceAtLeast(0L))
-                }
-            }
+            if (left() <= 0L) break
+            if (reply !is Reply.Alias) continue
+            val target = normalizeTarget(reply.target) ?: continue
+            val ttl = reply.ttlSeconds.coerceIn(0L, AppConfig.DECOY_PTR_TTL_CAP_MS / 1_000L)
+            voters += operator
+            val prior = votes.put(target, ttl)
+            if (prior != null) return Answer(target, minOf(prior, ttl))
         }
-        // Debug only, and only when the whole chain failed: the decoded pointer is never logged at info level.
-        LogUtil.d(
-            AppConfig.TAG,
-            "Decoy222: no usable CNAME target for ${decodeDecoyPointer()} " +
-                "(tried ${AppConfig.DECOY_RESOLVERS.size} resolvers)"
-        )
+        LogUtil.d(AppConfig.TAG, "Decoy222: no confirmed alias")
         return null
     }
 

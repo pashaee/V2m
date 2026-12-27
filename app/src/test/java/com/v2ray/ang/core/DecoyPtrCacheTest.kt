@@ -41,7 +41,9 @@ class DecoyPtrCacheTest {
     }
 
     private fun install(vararg replies: DecoySniResolver.Reply): FixedDecoyTransport {
-        val dns = FixedDecoyTransport(replies.toList())
+        // SNI-002: the fake repeats the last reply, so hand every answer over twice — the chain needs two
+        // operators and the same-answer second call must count.
+        val dns = FixedDecoyTransport(replies.flatMap { listOf(it, it) })
         DecoySniResolver.useTransportForTest(dns)
         return dns
     }
@@ -50,21 +52,21 @@ class DecoyPtrCacheTest {
     fun aFreshAnswerIsCachedForItsTtl() {
         val dns = install(DecoySniResolver.Reply.Alias("decoy.example.com", 60))
         assertEquals("decoy.example.com", DecoySniResolver.resolve(netA, t0))
-        assertEquals(1, dns.servers.size)
+        assertEquals(2, dns.servers.size)
 
         // The in-memory entry answers immediately...
         assertEquals("decoy.example.com", DecoySniResolver.resolve(netA, t0 + 1_000))
-        assertEquals(1, dns.servers.size)
+        assertEquals(2, dns.servers.size)
 
         // ...and the persisted one answers after the memory is dropped, up to the TTL.
         DecoySniResolver.clearMemoryForTest()
         assertEquals("decoy.example.com", DecoySniResolver.resolve(netA, t0 + 59_999))
-        assertEquals(1, dns.servers.size)
+        assertEquals(2, dns.servers.size)
 
         // At the deadline the entry is gone and the pointer is resolved again.
         DecoySniResolver.clearMemoryForTest()
         assertEquals("decoy.example.com", DecoySniResolver.resolve(netA, t0 + 60_000))
-        assertEquals(2, dns.servers.size)
+        assertEquals(4, dns.servers.size)
     }
 
     @Test
@@ -90,7 +92,7 @@ class DecoyPtrCacheTest {
         assertEquals("old.example.com", NetworkTuningStore.loadDecoyPtr(netA, pointer, t0)?.target)
 
         assertEquals("new.example.com", DecoySniResolver.refresh(netA, t0 + 1))
-        assertEquals(2, dns.servers.size)
+        assertEquals(4, dns.servers.size)
         assertEquals(
             "the refreshed answer replaced the stale one",
             "new.example.com",
@@ -106,7 +108,7 @@ class DecoyPtrCacheTest {
         )
         assertEquals("a.example.com", DecoySniResolver.resolve(netA, t0))
         assertEquals("b.example.com", DecoySniResolver.resolve(netB, t0))
-        assertEquals(2, dns.servers.size)
+        assertEquals(4, dns.servers.size)
 
         assertEquals("a.example.com", NetworkTuningStore.loadDecoyPtr(netA, pointer, t0)?.target)
         assertEquals("b.example.com", NetworkTuningStore.loadDecoyPtr(netB, pointer, t0)?.target)

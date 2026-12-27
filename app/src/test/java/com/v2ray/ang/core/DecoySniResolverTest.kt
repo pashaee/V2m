@@ -52,8 +52,8 @@ class DecoySniResolverTest {
         install(DecoySniResolver.Reply.AddressOnly)
         assertNull(DecoySniResolver.resolve("n_ptr_address_only", 1_000L))
         assertEquals(
-            "every resolver gets its own turn",
-            AppConfig.DECOY_RESOLVERS.size,
+            "the chain stops once a confirmation is impossible",
+            AppConfig.DECOY_RESOLVERS.distinct().size - 1,
             dns.servers.size,
         )
     }
@@ -75,7 +75,7 @@ class DecoySniResolverTest {
     fun everyResolverFailingFallsBackToTheDefault() {
         install(DecoySniResolver.Reply.Failed)
         assertNull(DecoySniResolver.resolve("n_ptr_fail", 1_000L))
-        assertEquals(AppConfig.DECOY_RESOLVERS.size, dns.servers.size)
+        assertEquals(AppConfig.DECOY_RESOLVERS.distinct().size - 1, dns.servers.size)
         assertEquals(
             AppConfig.DEFAULT_DECOY222_SNI,
             CoreOutboundBuilder.decoy222DecoyOrNull(null),
@@ -469,7 +469,114 @@ class DecoySniResolverTest {
         assertEquals(DecoySniResolver.Reply.Failed, DecoyDnsWire.parseReply(out.toByteArray(), id))
     }
 
+    // ── SNI-002: a name needs two different operators to agree ───────────────────────────────────────────────
+
+    @Test
+    fun aSingleAnswerWithoutAConfirmingOperatorIsRejected() {
+        installRaw(
+            DecoySniResolver.Reply.Alias(alias("lone"), 60),
+            DecoySniResolver.Reply.Failed,
+            DecoySniResolver.Reply.Failed,
+        )
+        assertNull(DecoySniResolver.resolve("n_ptr_single_vote", 1_000L))
+        assertTrue("a single vote must never reach the cache", storage.values.isEmpty())
+    }
+
+    @Test
+    fun aDisagreementThatIsLaterConfirmedUsesTheLowerTtl() {
+        installRaw(
+            DecoySniResolver.Reply.Alias(alias("first"), 300),
+            DecoySniResolver.Reply.Alias(alias("second"), 300),
+            DecoySniResolver.Reply.Alias(alias("first"), 120),
+        )
+        assertEquals(alias("first"), DecoySniResolver.resolve("n_ptr_confirm", 1_000L))
+        assertEquals(
+            "the lowest TTL of the agreeing answers wins",
+            1_000L + 120_000L,
+            NetworkTuningStore.loadDecoyPtr("n_ptr_confirm", AppConfig.DECOY_POINTER_DOMAIN, 1_000L)?.expiresAt,
+        )
+    }
+
+    @Test
+    fun threeDifferentNamesAreNeverAccepted() {
+        val dns = installRaw(
+            DecoySniResolver.Reply.Alias(alias("one"), 300),
+            DecoySniResolver.Reply.Alias(alias("two"), 300),
+            DecoySniResolver.Reply.Alias(alias("three"), 300),
+            DecoySniResolver.Reply.Alias(alias("four"), 300),
+        )
+        assertNull(DecoySniResolver.resolve("n_ptr_disagree", 1_000L))
+        assertEquals(AppConfig.DECOY_RESOLVERS.distinct().size - 1, dns.servers.size)
+    }
+
+    @Test
+    fun theTwoAddressesOfOneOperatorCountAsOneVote() {
+        val dns = installRaw(
+            DecoySniResolver.Reply.Alias(alias("agreed"), 300),
+            DecoySniResolver.Reply.Alias(alias("agreed"), 300),
+        )
+        assertEquals(alias("agreed"), DecoySniResolver.resolve("n_ptr_one_operator", 1_000L))
+        assertEquals(
+            "the second address of the operator that already voted is not asked again",
+            0,
+            dns.servers.count { it == AppConfig.DECOY_RESOLVERS[1] },
+        )
+        assertEquals(
+            "the confirming vote came from another operator",
+            AppConfig.DECOY_RESOLVERS[2],
+            dns.servers[1],
+        )
+    }
+
+    @Test
+    fun theChainStopsOnceAgreementIsImpossible() {
+        val dns = installRaw(DecoySniResolver.Reply.Failed)
+        assertNull(DecoySniResolver.resolve("n_ptr_all_failed", 1_000L))
+        assertEquals(
+            "the last remaining operator can no longer confirm anything",
+            AppConfig.DECOY_RESOLVERS.distinct().size - 1,
+            dns.servers.size,
+        )
+    }
+
+    @Test
+    fun aLookupThatOutlivesTheBudgetIsRejected() {
+        val seen = mutableListOf<String>()
+        DecoySniResolver.useTransportForTest(object : DecoySniResolver.Transport {
+            override fun lookup(server: String, name: String, timeoutMs: Long): DecoySniResolver.Reply {
+                seen += server
+                Thread.sleep(timeoutMs + 5)
+                return DecoySniResolver.Reply.Alias(alias("late${seen.size}"), 300)
+            }
+        })
+        assertNull(
+            "a name that arrives after the chain budget is gone must not be used",
+            DecoySniResolver.resolve("n_ptr_late", 1_000L),
+        )
+        assertTrue("the chain must not try every resolver", seen.size in 2 until AppConfig.DECOY_RESOLVERS.size)
+        assertTrue("a late answer must never reach the cache", storage.values.isEmpty())
+    }
+
     // ── helpers ─────────────────────────────────────────────────────────────────────────────────────────────
+
+    /** Raw fake: answers each call with the next reply and fails once the list is exhausted (no repeat). */
+    private class SequencedTransport(
+        private val replies: List<DecoySniResolver.Reply>,
+    ) : DecoySniResolver.Transport {
+
+        val servers = mutableListOf<String>()
+
+        override fun lookup(server: String, name: String, timeoutMs: Long): DecoySniResolver.Reply {
+            servers += server
+            return replies.getOrNull(servers.size - 1) ?: DecoySniResolver.Reply.Failed
+        }
+    }
+
+    private fun installRaw(vararg replies: DecoySniResolver.Reply): SequencedTransport {
+        val raw = SequencedTransport(replies.toList())
+        DecoySniResolver.useTransportForTest(raw)
+        return raw
+    }
 
     private fun nameBytes(name: String): ByteArray {
         val out = ByteArrayOutputStream()

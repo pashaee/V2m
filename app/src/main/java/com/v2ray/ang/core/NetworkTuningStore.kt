@@ -133,7 +133,12 @@ internal object DecoyPtrCodec {
  */
 internal object DecoyPtrScope {
 
-    const val PREFIX = "net_ptr_"
+    /**
+     * SNI-002: the prefix is the on-disk schema of the cache. The confirmed answers of this version live under
+     * `net_ptr_q2_`; an entry written by the single-answer resolver (the old prefix) is a **miss**, so a name one
+     * unconfirmed reply produced is never carried over into the agreed space.
+     */
+    const val PREFIX = "net_ptr_q2_"
 
     fun storeKey(networkKey: String, pointer: String): String =
         PREFIX + networkKey.removePrefix(NetworkIdentity.PREFIX) + "_" + shortHash(pointer)

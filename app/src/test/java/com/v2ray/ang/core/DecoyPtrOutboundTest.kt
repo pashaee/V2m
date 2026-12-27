@@ -176,7 +176,7 @@ class DecoyPtrOutboundTest {
             listOf(
                 DecoySniResolver.Reply.Alias("a.example.com", 300),
                 DecoySniResolver.Reply.Alias("b.example.com", 300),
-            )
+            ).flatMap { listOf(it, it) }
         )
         DecoySniResolver.useTransportForTest(two)
 
@@ -191,7 +191,7 @@ class DecoyPtrOutboundTest {
             "Decoy222.auto.b.example.com",
             CoreOutboundBuilder.convert(vlessTlsWs(), buildB)?.streamSettings?.sockopt?.dialMode,
         )
-        assertEquals(2, two.servers.size)
+        assertEquals(4, two.servers.size)
     }
 
     @Test

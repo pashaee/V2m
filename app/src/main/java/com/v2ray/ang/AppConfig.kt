@@ -475,23 +475,34 @@ object AppConfig {
     val DECOY_POINTER_DOMAIN: String by lazy { decodeDecoyPointer() }
 
     /**
-     * DECOY-PTR: resolvers tried **in order** (Iranian first, global last).
+     * DECOY-PTR: resolvers tried **in order** (domestic operators first, the global one last).
      *
      * The lookup is a direct UDP query from the daemon before the tunnel exists, so it never depends on the
      * core being up and never runs per packet.
+     *
+     * SNI-002: a name needs **two different operators** to agree, so the two domestic addresses of the primary
+     * tier count as one vote (see `DecoySniResolver.operatorOf`). The middle two addresses are candidates for
+     * that second domestic vote — they need on-device confirmation before they may be relied on. The global
+     * address is last because it is frequently blocked on Iranian mobile networks.
      */
-    val DECOY_RESOLVERS = listOf("217.218.155.155", "217.218.127.127", "8.8.8.8")
+    val DECOY_RESOLVERS = listOf(
+        "217.218.155.155",
+        "217.218.127.127",
+        "85.15.1.14",      // candidate, needs on-device confirmation
+        "5.202.100.100",   // candidate, needs on-device confirmation
+        "8.8.8.8",
+    )
 
     /** DECOY-PTR: per-resolver budget; short on purpose so a blocked resolver cannot delay a start. */
     const val DECOY_RESOLVE_TIMEOUT_MS = 500L
 
     /**
-     * DECOY-PTR: hard budget for the whole resolver chain (three resolvers × 500 ms).
+     * DECOY-PTR: hard budget for the whole resolver chain (four operators × 500 ms; a confirmation needs two).
      *
      * This keeps the first build on a network — and in particular the handover reload, whose build is bounded
-     * to 3 s — inside its watchdog; after that the per-network cache answers instantly.
+     * to 6 s — inside its watchdog; after that the per-network cache answers instantly.
      */
-    const val DECOY_RESOLVE_BUDGET_MS = 1_500L
+    const val DECOY_RESOLVE_BUDGET_MS = 2_000L
 
     /**
      * DECOY-PTR: the cache never outlives this, even when the DNS record's TTL is longer:
