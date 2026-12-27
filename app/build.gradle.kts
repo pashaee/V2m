@@ -68,6 +68,15 @@ android {
         }
     }
 
+    lint {
+        // The release lint-vital tasks run a full lint analysis next to R8 inside the same Gradle daemon. On this
+        // 8 GB build machine that pushes the process past the commit limit and the daemon is killed mid-build
+        // ("Gradle build daemon disappeared unexpectedly" / hs_err "Native memory allocation (mmap) failed").
+        // Lint still runs for the debug variants and on demand (`gradlew :app:lint`); it no longer gates
+        // `assembleRelease`.
+        checkReleaseBuilds = false
+    }
+
     flavorDimensions.add("distribution")
     productFlavors {
         create("fdroid") {
