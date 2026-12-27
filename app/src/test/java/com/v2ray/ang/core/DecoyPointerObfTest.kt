@@ -4,6 +4,7 @@ import com.v2ray.ang.AppConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.security.MessageDigest
@@ -28,8 +29,9 @@ class DecoyPointerObfTest {
         // Same value the resolver, the cache key and the DNS query consumed before the phase: nothing changed
         // but the storage form.
         assertEquals(AppConfig.DECOY_POINTER_DOMAIN, pointer)
-        assertTrue(DecoySniResolver.isValidTarget(pointer))
-        assertEquals(pointer, DecoySniResolver.normalizeTarget(pointer))
+        // SNI-002: the pointer may never become its own decoy, so it is not an acceptable CNAME target any more.
+        assertFalse("the pointer must never be accepted as a decoy target", DecoySniResolver.isValidTarget(pointer))
+        assertNull(DecoySniResolver.normalizeTarget(pointer))
         assertEquals("host + registrable domain + TLD, as before", 3, pointer.split('.').size)
         assertTrue("plain ASCII, no uppercase", pointer.all { it.code in 0x21..0x7E && !it.isUpperCase() })
     }
