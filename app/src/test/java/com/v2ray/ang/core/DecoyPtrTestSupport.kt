@@ -25,6 +25,11 @@ internal class InMemoryDecoyPtrStorage : NetworkTuningStore.DecoyPtrStorage {
 
     val values = mutableMapOf<String, String>()
 
+    /** SNI-006: the generation the entries of this store belong to; a test can bump it like a handover does. */
+    var epoch: Long = 0L
+
+    override fun epoch(): Long = epoch
+
     override fun read(key: String): String? = values[key]
 
     override fun write(key: String, value: String?) {

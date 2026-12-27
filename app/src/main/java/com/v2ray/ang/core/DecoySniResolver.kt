@@ -67,7 +67,7 @@ internal object DecoySniResolver {
         "local", "localhost", "lan", "internal", "intranet", "home", "corp", "invalid", "onion", "arpa",
     )
 
-    private data class Memo(val networkKey: String, val target: String?, val expiresAt: Long)
+    private data class Memo(val networkKey: String, val target: String?, val expiresAt: Long, val epoch: Long)
 
     private data class Answer(val target: String, val ttlSeconds: Long)
 
@@ -87,39 +87,42 @@ internal object DecoySniResolver {
      * @return a validated CNAME target, or `null` when no resolver produced one; the caller then falls back to
      *         [AppConfig.DEFAULT_DECOY222_SNI].
      */
-    fun resolve(networkKey: String?, now: Long = System.currentTimeMillis()): String? {
+    fun resolve(networkKey: String?, now: Long? = null): String? {
         val key = keyOf(networkKey)
         synchronized(lock) {
+            val epoch = NetworkTuningStore.decoyEpoch() ?: return null
+            val at = now ?: System.currentTimeMillis()
+            val ptr = AppConfig.DECOY_POINTER_DOMAIN
+            fun fresh() = epoch == NetworkTuningStore.decoyEpoch()
             memo?.let { entry ->
-                if (entry.networkKey == key && now < entry.expiresAt) {
-                    entry.target?.let { if (isValidTarget(it)) return it }
+                val maxAge = if (entry.target == null) NEGATIVE_TTL_MS else AppConfig.DECOY_PTR_TTL_CAP_MS
+                if (entry.networkKey == key && entry.epoch == epoch && entry.expiresAt - at in 1L..maxAge) {
+                    val target = entry.target ?: return null
+                    normalizeTarget(target)?.let { return if (fresh()) it else null }
                 }
             }
-
-            NetworkTuningStore.loadDecoyPtr(key, AppConfig.DECOY_POINTER_DOMAIN, now)?.let { cached ->
-                if (isValidTarget(cached.target)) {
-                    memo = Memo(key, cached.target, cached.expiresAt)
-                    return cached.target
+            NetworkTuningStore.loadDecoyPtr(key, ptr, at, epoch)?.let { cached ->
+                val target = normalizeTarget(cached.target)
+                if (target != null && fresh()) {
+                    memo = Memo(key, target, cached.expiresAt, epoch)
+                    return target
                 }
-                // A corrupted/foreign value must not survive the read that rejected it.
-                NetworkTuningStore.invalidateDecoyPtr(key, AppConfig.DECOY_POINTER_DOMAIN)
             }
-
-            queryChain()?.let { answer ->
-                val ttlMs = cacheTtlMs(answer.ttlSeconds)
-                memo = Memo(key, answer.target, now + ttlMs.coerceAtLeast(1L))
-                NetworkTuningStore.saveDecoyPtr(
-                    networkKey = key,
-                    pointer = AppConfig.DECOY_POINTER_DOMAIN,
-                    target = answer.target,
-                    ttlMs = ttlMs,
-                    now = now,
-                )
-                return answer.target
+            if (!fresh()) return null
+            val answer = queryChain()
+            if (!fresh()) return null
+            if (answer == null) {
+                memo = Memo(key, null, (now ?: System.currentTimeMillis()) + NEGATIVE_TTL_MS, epoch)
+                return null
             }
-
-            memo = Memo(key, null, now + NEGATIVE_TTL_MS)
-            return null
+            val ttl = cacheTtlMs(answer.ttlSeconds)
+            if (ttl > 0L) {
+                memo = Memo(key, answer.target, at + ttl, epoch)
+                NetworkTuningStore.saveDecoyPtr(key, ptr, answer.target, ttl, at, epoch)
+            } else {
+                memo = null
+            }
+            return if (fresh()) answer.target else null
         }
     }
 

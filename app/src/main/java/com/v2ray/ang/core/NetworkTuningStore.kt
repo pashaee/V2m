@@ -197,9 +197,12 @@ internal object NetworkTuningStore {
     internal interface DecoyPtrStorage {
         fun read(key: String): String?
         fun write(key: String, value: String?)
+        /** SNI-006: the generation every entry is bound to; a fake keeps the default and can override it. */
+        fun epoch(): Long = 0L
     }
 
     private object MmkvDecoyPtrStorage : DecoyPtrStorage {
+        override fun epoch(): Long = DnsPinStore.currentGeneration()
         override fun read(key: String): String? = MmkvManager.decodeSettingsString(key)
         override fun write(key: String, value: String?) {
             MmkvManager.encodeSettings(key, value.orEmpty())
@@ -217,18 +220,31 @@ internal object NetworkTuningStore {
     /**
      * The cached CNAME target for [pointer] on [networkKey], or `null` when there is none / it expired.
      *
-     * The answer is only ever *read* here; validation of the name (a bogon or an IP is never used) stays in
-     * [DecoySniResolver], so a corrupted MMKV entry cannot reach the core.
+     * SNI-006: every entry is bound to the generation that produced it (`<epoch>:<target>|<expiresAt>`), so a
+     * handover — which bumps the pin generation — turns all older answers into a miss, and an entry written
+     * without a generation prefix is never used.
      */
-    fun loadDecoyPtr(networkKey: String, pointer: String, now: Long): DecoyPtrEntry? = runCatching {
-        DecoyPtrCodec.decode(decoyPtrStorage.read(DecoyPtrScope.storeKey(networkKey, pointer)), now)
+    fun decoyEpoch(): Long? = runCatching { decoyPtrStorage.epoch() }.getOrNull()
+
+    fun loadDecoyPtr(
+        networkKey: String, pointer: String, now: Long, epoch: Long? = decoyEpoch(),
+    ): DecoyPtrEntry? = runCatching {
+        if (epoch == null || decoyEpoch() != epoch) return@runCatching null
+        val raw = decoyPtrStorage.read(DecoyPtrScope.storeKey(networkKey, pointer))
+            ?: return@runCatching null
+        val prefix = "$epoch:"
+        if (!raw.startsWith(prefix)) return@runCatching null
+        DecoyPtrCodec.decode(raw.removePrefix(prefix), now)?.takeIf {
+            it.expiresAt - now in 1L..AppConfig.DECOY_PTR_TTL_CAP_MS && decoyEpoch() == epoch
+        }
     }.getOrNull()
 
     /**
      * Caches one validated answer for `ttlMs` (already capped by the caller), scoped to this network.
      *
      * A zero/negative TTL is not cached: an answer with TTL 0 is still used for the current build, it just must
-     * not outlive it.
+     * not outlive it. The write is dropped when the generation moved while the lookup was running, so a late
+     * answer of the previous generation cannot be stored as if it were current.
      */
     fun saveDecoyPtr(
         networkKey: String,
@@ -236,15 +252,15 @@ internal object NetworkTuningStore {
         target: String,
         ttlMs: Long,
         now: Long,
+        epoch: Long? = decoyEpoch(),
     ): Boolean {
-        if (target.isBlank() || ttlMs <= 0L) return false
+        if (epoch == null || target.isBlank() || ttlMs !in 1L..AppConfig.DECOY_PTR_TTL_CAP_MS) return false
         return runCatching {
-            decoyPtrStorage.write(
-                DecoyPtrScope.storeKey(networkKey, pointer),
-                DecoyPtrCodec.encode(target, now + ttlMs),
-            )
-            true
-        }.getOrElse { false }
+            if (decoyEpoch() != epoch) return@runCatching false
+            val encoded = DecoyPtrCodec.encode(target, now + ttlMs)
+            decoyPtrStorage.write(DecoyPtrScope.storeKey(networkKey, pointer), "$epoch:$encoded")
+            decoyEpoch() == epoch
+        }.getOrDefault(false)
     }
 
     /** Drops the cached answer (TTL expiry is handled on read; this is for a failed decoy start / re-resolve). */

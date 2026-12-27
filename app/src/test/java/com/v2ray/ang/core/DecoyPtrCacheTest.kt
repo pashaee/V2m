@@ -144,4 +144,68 @@ class DecoyPtrCacheTest {
         assertNull(NetworkTuningStore.loadDecoyPtr(netA, pointer, t0))
         assertFalse(NetworkTuningStore.saveDecoyPtr(netA, pointer, "decoy.example.com", 0, t0))
     }
+
+    // ── SNI-006: the entry is bound to a generation, and the negative TTL really holds ──────────────────────
+
+    @Test
+    fun aNegativeAnswerHoldsForItsWholeNegativeTtl() {
+        val dns = install(DecoySniResolver.Reply.Failed)
+        assertNull(DecoySniResolver.resolve(netA, t0))
+        val afterFirstFailure = dns.servers.size
+
+        assertNull(DecoySniResolver.resolve(netA, t0 + 29_999))
+        assertEquals("no lookup may be paid inside the negative TTL", afterFirstFailure, dns.servers.size)
+
+        assertNull(DecoySniResolver.resolve(netA, t0 + 30_000))
+        assertTrue("the chain is retried once the negative TTL expired", dns.servers.size > afterFirstFailure)
+    }
+
+    @Test
+    fun theLongTtlIsCappedInTheMemoryEntryToo() {
+        val dns = install(DecoySniResolver.Reply.Alias("decoy.example.com", 3_600))
+        assertEquals("decoy.example.com", DecoySniResolver.resolve(netA, t0))
+        assertEquals(2, dns.servers.size)
+
+        assertEquals("decoy.example.com", DecoySniResolver.resolve(netA, t0 + 299_999))
+        assertEquals("the memo entry is still valid", 2, dns.servers.size)
+
+        assertEquals("decoy.example.com", DecoySniResolver.resolve(netA, t0 + 300_000))
+        assertEquals("the cap ends both the memo and the disk entry", 4, dns.servers.size)
+    }
+
+    @Test
+    fun aHandoverGenerationInvalidatesTheMemoAndTheDiskEntry() {
+        val dns = install(DecoySniResolver.Reply.Alias("decoy.example.com", 300))
+        assertEquals("decoy.example.com", DecoySniResolver.resolve(netA, t0))
+        assertEquals(2, dns.servers.size)
+
+        storage.epoch = 1L
+        DecoySniResolver.clearMemoryForTest()
+        assertEquals("decoy.example.com", DecoySniResolver.resolve(netA, t0 + 1))
+        assertEquals("an entry of the previous generation must not answer", 4, dns.servers.size)
+    }
+
+    @Test
+    fun anEpochChangeDuringTheLookupDropsTheAnswer() {
+        DecoySniResolver.useTransportForTest(object : DecoySniResolver.Transport {
+            override fun lookup(server: String, name: String, timeoutMs: Long): DecoySniResolver.Reply {
+                // A handover that lands while the lookup is in flight.
+                storage.epoch += 1
+                return DecoySniResolver.Reply.Alias("decoy.example.com", 300)
+            }
+        })
+        assertNull(DecoySniResolver.resolve(netA, t0))
+        assertTrue("a name of a superseded generation must not be cached", storage.values.isEmpty())
+    }
+
+    @Test
+    fun anEntryWithoutTheGenerationPrefixIsAMiss() {
+        val key = DecoyPtrScope.storeKey(netA, pointer)
+        storage.values[key] = DecoyPtrCodec.encode("decoy.example.com", t0 + 60_000)
+        assertNull("a legacy entry is a miss", NetworkTuningStore.loadDecoyPtr(netA, pointer, t0))
+        assertFalse(
+            "an uncapped/zero TTL is never stored",
+            NetworkTuningStore.saveDecoyPtr(netA, pointer, "decoy.example.com", AppConfig.DECOY_PTR_TTL_CAP_MS + 1, t0),
+        )
+    }
 }
