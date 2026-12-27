@@ -1,5 +1,6 @@
 package com.v2ray.ang.root
 
+import com.v2ray.ang.core.SessionTeardownGate
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -88,6 +89,48 @@ class RootLanSharingStopTest {
         assertFalse(service.contains("teardownScope.cancel()"))
         val destroy = service.substringAfter("override fun onDestroy()")
         assertTrue(destroy.indexOf("worker.cancel()") in 0 until destroy.indexOf("stopAllService(isForced = false)"))
+    }
+
+    @Test
+    fun aStaleTeardownAfterANewSessionStartIsSkipped() {
+        val firstSession = SessionTeardownGate.beginSession()
+        val queuedToken = SessionTeardownGate.token()
+        assertTrue("the teardown queued for the running session is current", SessionTeardownGate.isCurrent(queuedToken))
+
+        // A quick reconnect begins the next session before the queued teardown gets to run.
+        val secondSession = SessionTeardownGate.beginSession()
+        assertTrue("a start always moves the generation on", secondSession > firstSession)
+        assertFalse(
+            "the teardown queued for the previous session must not run in the new one",
+            SessionTeardownGate.isCurrent(queuedToken),
+        )
+        assertTrue("the new session's own teardown is current", SessionTeardownGate.isCurrent(SessionTeardownGate.token()))
+    }
+
+    @Test
+    fun theVpnServiceQueuesTheTeardownWithItsSessionToken() {
+        val service = source("app/src/main/java/com/v2ray/ang/service/CoreVpnService.kt")
+        val start = service.substringAfter("override fun onStartCommand(")
+        assertTrue("a start begins a new session", start.contains("SessionTeardownGate.beginSession()"))
+
+        val stopPath = service.substringAfter("private fun stopAllService(")
+        assertTrue(
+            "the teardown captures the session it belongs to",
+            stopPath.contains("val teardownToken = SessionTeardownGate.token()"),
+        )
+        assertTrue(
+            "a stale teardown is a no-op",
+            stopPath.contains("if (!SessionTeardownGate.isCurrent(teardownToken))"),
+        )
+        assertTrue(
+            "the stale check runs before the root teardown",
+            stopPath.indexOf("SessionTeardownGate.isCurrent(teardownToken)") in
+                1 until stopPath.indexOf("RootLanSharing.stopClientSharingSuspend(this@CoreVpnService)"),
+        )
+        assertTrue(
+            "onRevoke still goes through the same bounded stop path",
+            service.substringAfter("override fun onRevoke()").contains("stopAllService(isForced = true)"),
+        )
     }
 
     @Test

@@ -19,6 +19,7 @@ import com.v2ray.ang.contracts.ServiceControl
 import com.v2ray.ang.contracts.Tun2SocksControl
 import com.v2ray.ang.core.BootstrapDns
 import com.v2ray.ang.core.CoreServiceManager
+import com.v2ray.ang.core.SessionTeardownGate
 import com.v2ray.ang.core.VpnDnsPolicy
 import com.v2ray.ang.core.VpnRoutePlan
 import com.v2ray.ang.handler.AppLocaleManager
@@ -168,6 +169,8 @@ class CoreVpnService : VpnService(), ServiceControl {
         startLockAcquiredElapsed = now
 
         LogUtil.i(AppConfig.TAG, "StartCore-VPN: Service command received, systemVpnStart=$isSystemVpnStart")
+        // C-005: a session begins here, so any root teardown still queued for the previous session becomes stale.
+        SessionTeardownGate.beginSession()
         worker.launch {
             try {
                 LogUtil.i(AppConfig.TAG, "Start core on thread: ${Thread.currentThread().name}")
@@ -502,7 +505,17 @@ class CoreVpnService : VpnService(), ServiceControl {
                 // in-flight setup (up to 3 s) before it runs a root script (up to 30 s). It is scheduled on the
                 // process-level [teardownScope] instead of [worker], which `onDestroy` has already cancelled at
                 // this point, so the stop neither blocks the main thread nor silently drops the root teardown.
+                // C-005: the teardown belongs to the session it was queued for. A reconnect that started while it
+                // was queued bumps the generation, and the stale teardown must not remove the new session's rules.
+                val teardownToken = SessionTeardownGate.token()
                 teardownScope.launch {
+                    if (!SessionTeardownGate.isCurrent(teardownToken)) {
+                        LogUtil.d(
+                            AppConfig.TAG,
+                            "StartCore-VPN: skipping a LAN sharing teardown of a previous session"
+                        )
+                        return@launch
+                    }
                     val finished = withTimeoutOrNull(TEARDOWN_TIMEOUT_MS) {
                         RootLanSharing.stopClientSharingSuspend(this@CoreVpnService)
                         true
