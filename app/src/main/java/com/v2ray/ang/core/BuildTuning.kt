@@ -28,6 +28,20 @@ internal data class BuildTuning(
      */
     val decoyPointer: Boolean = true,
 ) {
+    /**
+     * SNI-007: the pointer is resolved **once** per build, even when the record asks for TTL 0.
+     *
+     * A zero TTL correctly forbids caching, but a large build converts many outbounds and must not pay a
+     * confirmation round per outbound. The snapshot is lazy and belongs to this instance only: [copy] does not
+     * carry it (the copy takes its own generation and its own decision), so it cannot leak between builds.
+     */
+    private val decoyGeneration = if (decoyPointer) NetworkTuningStore.decoyEpoch() else null
+
+    val decoyTarget: Lazy<String?> = lazy {
+        val epoch = decoyGeneration
+        if (epoch == null || epoch != NetworkTuningStore.decoyEpoch()) null
+        else DecoySniResolver.resolve(networkKey).takeIf { NetworkTuningStore.decoyEpoch() == epoch }
+    }
 
     fun value(param: TuningPolicy.Param): String? = values[param]
 

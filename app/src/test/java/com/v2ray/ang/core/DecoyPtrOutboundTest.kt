@@ -204,4 +204,34 @@ class DecoyPtrOutboundTest {
         assertFalse(JsonUtil.toJson(outbound).contains("Decoy222"))
         assertTrue("a stripped build must not pay for a pointer lookup", dns.servers.isEmpty())
     }
+
+    @Test
+    fun oneBuildDecidesTheTargetOnceEvenAtZeroTtl() {
+        val zero = FixedDecoyTransport(listOf(DecoySniResolver.Reply.Alias("zero.example.com", 0)))
+        DecoySniResolver.useTransportForTest(zero)
+        val tuning = BuildTuning("n_ptr_zero", null, false, emptyMap())
+
+        repeat(10) {
+            assertEquals(
+                "Decoy222.auto.zero.example.com",
+                CoreOutboundBuilder.convert(vlessTlsWs(), tuning)?.streamSettings?.sockopt?.dialMode,
+            )
+        }
+        assertEquals("ten conversions of one build pay for one confirmation", 2, zero.servers.size)
+
+        val next = BuildTuning("n_ptr_zero", null, false, emptyMap())
+        assertEquals(
+            "Decoy222.auto.zero.example.com",
+            CoreOutboundBuilder.convert(vlessTlsWs(), next)?.streamSettings?.sockopt?.dialMode,
+        )
+        assertEquals("a fresh build decides again", 4, zero.servers.size)
+    }
+
+    @Test
+    fun aStrippingBuildNeverTakesADecision() {
+        val tuning = BuildTuning("n_ptr_share", null, false, emptyMap(), decoyPointer = false)
+        CoreOutboundBuilder.convert(vlessTlsWs(), tuning)
+        assertNull("no decision is taken for a build that strips the decoy anyway", tuning.decoyTarget.value)
+        assertTrue("and it never pays for a lookup", dns.servers.isEmpty())
+    }
 }

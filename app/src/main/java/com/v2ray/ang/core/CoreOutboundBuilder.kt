@@ -58,6 +58,7 @@ object CoreOutboundBuilder {
                 capabilitySupported = Decoy222Capability.isSupported(),
                 networkKey = tuning?.networkKey,
                 resolvePointer = tuning?.decoyPointer ?: true,
+                buildTarget = tuning?.decoyTarget,
             )
         }
         return outbound
@@ -228,6 +229,8 @@ object CoreOutboundBuilder {
      * @param networkKey the build's network identity (cache scope); `null` uses [NetworkIdentity.UNKNOWN].
      * @param resolvePointer `false` for the derived configs that strip the decoy anyway (share/speedtest), so
      *        they never pay for a lookup they do not use.
+     * @param buildTarget the build's one-shot decision ([BuildTuning.decoyTarget]); when present it replaces the
+     *        per-outbound lookup, so one build pays for one confirmation instead of one per outbound.
      */
     internal fun applyGlobalDecoy222(
         outbound: OutboundBean,
@@ -235,6 +238,7 @@ object CoreOutboundBuilder {
         capabilitySupported: Boolean = Decoy222Capability.isSupported(),
         networkKey: String? = null,
         resolvePointer: Boolean = true,
+        buildTarget: Lazy<String?>? = null,
     ) {
         if (!AppConfig.DECOY222_ENABLED_FOR_VLESS) return
         if (!capabilitySupported) return
@@ -251,7 +255,11 @@ object CoreOutboundBuilder {
         val own = stream.sockopt?.dialMode
         if (own != null && own.contains(DECOY222_DIAL_MODE, ignoreCase = true)) return
 
-        val resolved = if (resolvePointer) DecoySniResolver.resolve(networkKey) else null
+        val resolved = when {
+            !resolvePointer -> null
+            buildTarget != null -> buildTarget.value
+            else -> DecoySniResolver.resolve(networkKey)
+        }
         if (resolvePointer && resolved == null) {
             // The name itself is deliberately not logged; only the fact that the pointer did not answer.
             LogUtil.w(
