@@ -26,6 +26,15 @@ object CoreOutboundBuilder {
     private const val VISION_FLOW = "xtls-rprx-vision"
     private const val VISION_FLOW_UDP443 = "xtls-rprx-vision-udp443"
 
+    /**
+     * G-AVAIL: how often the decoy came from the resolved pointer and how often from the static default.
+     *
+     * Debug-only bookkeeping for the on-device matrix: no name is ever recorded, nothing is persisted and the
+     * emitted configuration is not affected.
+     */
+    private val decoyEmitPointer = java.util.concurrent.atomic.AtomicLong()
+    private val decoyEmitDefault = java.util.concurrent.atomic.AtomicLong()
+
     /** Defaults come from [KeepAlivePolicy] so the builder, the settings seed and the engine agree. */
 
     /** Dispatches a profile to protocol-specific outbound builder. */
@@ -268,6 +277,13 @@ object CoreOutboundBuilder {
             )
         }
         val decoy = decoy222DecoyOrNull(resolved) ?: return
+        // G-AVAIL: debug-only, name-free counters of the real emit rate (resolved pointer vs. static default).
+        if (resolved != null) decoyEmitPointer.incrementAndGet() else decoyEmitDefault.incrementAndGet()
+        LogUtil.d(
+            AppConfig.TAG,
+            "Decoy222: emit=${if (resolved != null) "pointer" else "default"} " +
+                "pointer=${decoyEmitPointer.get()} default=${decoyEmitDefault.get()}"
+        )
         val createdSockopt = stream.sockopt == null
         val sockopt = outbound.ensureSockopt()
         val dialMode = "$DECOY222_DIAL_MODE.auto.$decoy"
