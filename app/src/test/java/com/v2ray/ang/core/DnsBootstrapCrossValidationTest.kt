@@ -98,7 +98,7 @@ class DnsBootstrapCrossValidationTest {
     fun onlyACrossValidatedAnswerCanReachAPinSite() {
         val config = source("app/src/main/java/com/v2ray/ang/core/CoreConfigManager.kt")
         // The per-build `dns.hosts` pin (bootstrap plan) must drop an untrusted answer.
-        val plan = config.substringAfter("private fun buildDnsBootstrapPlan()")
+        val plan = config.substringAfter("private fun buildDnsBootstrapPlan(")
             .substringBefore("private fun")
         assertTrue(plan.contains("if (resolution?.trusted == true) resolution.ips else null"))
 

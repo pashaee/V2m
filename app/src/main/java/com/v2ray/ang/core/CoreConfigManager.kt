@@ -745,8 +745,11 @@ object CoreConfigManager {
 
         configureRouting(configContext, v2rayConfig)
         configureFakeDns(v2rayConfig, tuning)
+        // C-003: one DNS-bootstrap deadline for the whole build, shared by the resolver plan and both per-outbound
+        // pin phases, so a blocked host cannot stack a fresh budget per phase against the reload watchdog.
+        val dnsDeadlineAt = System.currentTimeMillis() + DnsBootstrapPolicy.DEFAULT_LOOKUP_BUDGET_MS
         // HI-05: decide the resolver bootstrap once and use it for both the DNS block and the hijack gate.
-        val dnsPlan = buildDnsBootstrapPlan()
+        val dnsPlan = buildDnsBootstrapPlan(dnsDeadlineAt)
         configureDns(configContext, v2rayConfig, dnsPlan)
         configureLocalDns(configContext, v2rayConfig, allowHijack = dnsPlan.unresolvedHosts.isEmpty(), tuning = tuning)
         publishHijackSkipNoticeIfNeeded(configContext, dnsPlan)
@@ -755,8 +758,8 @@ object CoreConfigManager {
         // V2M-A02: no catch-all `balancerTag` rule is emitted here (or anywhere else). Every rule the core receives
         // targets the selected guid's outbound, so the core cannot re-select a node on its own.
         applySpeedDisabled(v2rayConfig)
-        resolveOutboundDomainsToHosts(v2rayConfig, tuning)
-        ensureServerHostPinned(v2rayConfig, tuning)
+        resolveOutboundDomainsToHosts(v2rayConfig, tuning, dnsDeadlineAt)
+        ensureServerHostPinned(v2rayConfig, tuning, dnsDeadlineAt)
 
         return v2rayConfig
     }
@@ -1419,16 +1422,20 @@ object CoreConfigManager {
      * from the one the DNS module used, so it is gone. The lookup budget keeps a blocked DoH/DoT host from
      * stretching the start path.
      */
-    private fun buildDnsBootstrapPlan(): DnsBootstrapPolicy.Plan {
+    private fun buildDnsBootstrapPlan(
+        deadlineAt: Long = System.currentTimeMillis() + DnsBootstrapPolicy.DEFAULT_LOOKUP_BUDGET_MS,
+    ): DnsBootstrapPolicy.Plan {
         val resolvers = SettingsManager.getRemoteDnsServers()
         val preferIpv6 = MmkvManager.decodeSettingsBool(AppConfig.PREF_PREFER_IPV6) == true
+        // C-003: the plan spends what is left of the build's single DNS deadline, not a fresh budget of its own.
+        val remaining = (deadlineAt - System.currentTimeMillis()).coerceAtLeast(0L)
         val plan = DnsBootstrapPolicy.plan(
             entries = resolvers,
             now = System::currentTimeMillis,
-            budgetMs = DnsBootstrapPolicy.DEFAULT_LOOKUP_BUDGET_MS,
-            // V2-DNS-004: one lookup gets the whole default budget (2.5 s), so the domestic path can walk all
-            // four tiers (1 875 ms of it) before the platform resolver takes its share.
-            perLookupMs = DnsBootstrapPolicy.DEFAULT_LOOKUP_BUDGET_MS,
+            budgetMs = remaining,
+            // V2-DNS-004: one lookup gets the whole remaining budget (2.5 s at the start of the build), so the
+            // domestic path can walk all four tiers (1 875 ms of it) before the platform resolver takes its share.
+            perLookupMs = remaining.let { if (it <= 0L) 1L else it },
         ) { host, timeoutMs ->
             // V2-DNS-001 (G2): only a cross-validated answer may be pinned into `dns.hosts`. An answer that
             // came from the platform resolver is dialable for this build only and is reported unresolved.
@@ -1455,7 +1462,12 @@ object CoreConfigManager {
      * A poisoned answer is dropped; the last validated set is reused while fresh (24 h), and when nothing
      * usable exists the domain is left unpinned so the core resolves it through the configured DNS.
      */
-    private fun validatedPins(domain: String, preferIpv6: Boolean, networkKey: String): List<String>? {
+    private fun validatedPins(
+        domain: String,
+        preferIpv6: Boolean,
+        networkKey: String,
+        timeoutMs: Long = DnsBootstrapPolicy.DEFAULT_LOOKUP_BUDGET_MS,
+    ): List<String>? {
         // Phase 3: capture the handover generation *before* the lookup. An answer that arrives after a handover
         // belongs to the previous network and must not be persisted as a fresh pin (the current build may still use
         // it, but it will be revalidated on the next one).
@@ -1463,7 +1475,7 @@ object CoreConfigManager {
         val resolution = HttpUtil.resolveHost(
             domain,
             preferIpv6,
-            DnsBootstrapPolicy.DEFAULT_LOOKUP_BUDGET_MS,
+            timeoutMs,
         )
         val local = isLocalDomain(domain)
         val validated = if (local) {
@@ -1526,7 +1538,11 @@ object CoreConfigManager {
     /**
      * Resolve outbound domains to IPs and write resolved hosts to DNS map.
      */
-    private fun resolveOutboundDomainsToHosts(v2rayConfig: V2rayConfig, tuning: BuildTuning) {
+    private fun resolveOutboundDomainsToHosts(
+        v2rayConfig: V2rayConfig,
+        tuning: BuildTuning,
+        deadlineAt: Long = System.currentTimeMillis() + DnsBootstrapPolicy.DEFAULT_LOOKUP_BUDGET_MS,
+    ) {
         if (SettingsDefaults.outboundDomainResolveMethod(
                 MmkvManager.decodeSettingsString(AppConfig.PREF_OUTBOUND_DOMAIN_RESOLVE_METHOD)
             ) != "1"
@@ -1555,7 +1571,18 @@ object CoreConfigManager {
             }
 
             // HI-04: only a validated (non-bogon) answer may be pinned; a poisoned one must not be.
-            val resolvedIps = validatedPins(domain, preferIpv6, tuning.networkKey)
+            // C-003: the lookup spends what is left of the build's single DNS deadline.
+            val remaining = deadlineAt - System.currentTimeMillis()
+            if (remaining <= 0L) {
+                LogUtil.d(AppConfig.TAG, "DNS bootstrap budget exhausted; leaving '$domain' as-is")
+                continue
+            }
+            val resolvedIps = validatedPins(
+                domain,
+                preferIpv6,
+                tuning.networkKey,
+                minOf(DnsBootstrapPolicy.DEFAULT_LOOKUP_BUDGET_MS, remaining),
+            )
             if (resolvedIps.isNullOrEmpty()) {
                 LogUtil.d(AppConfig.TAG, "No validated address for '$domain'; leaving the domain as-is")
                 continue
@@ -1583,7 +1610,11 @@ object CoreConfigManager {
      * the tunnel exists. Resolve it once with the system resolver (bounded + cached by HttpUtil) and pin the
      * answer in `dns.hosts`, so the core never depends on the tunnel to find the server that builds it.
      */
-    private fun ensureServerHostPinned(v2rayConfig: V2rayConfig, tuning: BuildTuning) {
+    private fun ensureServerHostPinned(
+        v2rayConfig: V2rayConfig,
+        tuning: BuildTuning,
+        deadlineAt: Long = System.currentTimeMillis() + DnsBootstrapPolicy.DEFAULT_LOOKUP_BUDGET_MS,
+    ) {
         val dns = v2rayConfig.dns ?: return
         val hosts = dns.hosts?.toMutableMap() ?: mutableMapOf()
         val preferIpv6 = MmkvManager.decodeSettingsBool(AppConfig.PREF_PREFER_IPV6)
@@ -1593,7 +1624,16 @@ object CoreConfigManager {
             if (address.isNullOrEmpty() || isIpAddress(address) || hosts.containsKey(address)) {
                 return@forEach
             }
-            val resolved = validatedPins(address, preferIpv6, tuning.networkKey) ?: return@forEach
+            // C-003: the retry phase shares the same deadline as the first one; a host that already spent it is
+            // left to the core instead of buying a fresh 2.5 s.
+            val remaining = deadlineAt - System.currentTimeMillis()
+            if (remaining <= 0L) return@forEach
+            val resolved = validatedPins(
+                address,
+                preferIpv6,
+                tuning.networkKey,
+                minOf(DnsBootstrapPolicy.DEFAULT_LOOKUP_BUDGET_MS, remaining),
+            ) ?: return@forEach
             if (resolved.isEmpty()) return@forEach
             hosts[address] = if (resolved.size == 1) resolved[0] else resolved
             outbound.ensureSockopt().domainStrategy = "UseIP"
