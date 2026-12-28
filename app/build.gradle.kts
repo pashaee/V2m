@@ -7,8 +7,8 @@ plugins {
 
 // The Firebase config is intentionally not tracked (app/google-services.json was removed in 3f3ba39
 // because it carries project keys). CI writes it from the GOOGLE_SERVICES_JSON secret before building,
-// so the Google Services plugin is applied only when the file is actually present; clean clones and the
-// fdroid flavour build without it.
+// so the Google Services plugin is applied only when the file is actually present; a clean clone without it
+// still builds.
 if (file("google-services.json").exists()) {
     apply(plugin = "com.google.gms.google-services")
 }
@@ -21,8 +21,8 @@ android {
         applicationId = "com.v2m.app"
         minSdk = 29
         targetSdk = 37
-        versionCode = 747
-        versionName = "3.1.3"
+        versionCode = 748
+        versionName = "3.1.4"
 
         val abiFilterList = (properties["ABI_FILTERS"] as? String)?.split(';')
         splits {
@@ -86,13 +86,9 @@ android {
 
     flavorDimensions.add("distribution")
     productFlavors {
-        create("fdroid") {
+        create("github") {
             dimension = "distribution"
-            buildConfigField("String", "DISTRIBUTION", "\"F-Droid\"")
-        }
-        create("playstore") {
-            dimension = "distribution"
-            buildConfigField("String", "DISTRIBUTION", "\"Play Store\"")
+            buildConfigField("String", "DISTRIBUTION", "\"GitHub\"")
         }
     }
 
@@ -116,46 +112,16 @@ android {
 
     applicationVariants.all {
         val variant = this
-        val isFdroid = variant.productFlavors.any { it.name == "fdroid" }
-        if (isFdroid) {
-            val versionCodes =
-                mapOf(
-                    "armeabi-v7a" to 2, "arm64-v8a" to 1, "universal" to 0
-                )
+        val abiIndexes = mapOf("universal" to 0, "arm64-v8a" to 1, "armeabi-v7a" to 2)
 
-            variant.outputs
-                .map { it as com.android.build.gradle.internal.api.ApkVariantOutputImpl }
-                .forEach { output ->
-                    val abi = output.getFilter("ABI") ?: "universal"
-                    output.outputFileName = "v2m_${variant.versionName}_${abi}.apk"
-                    if (versionCodes.containsKey(abi)) {
-                        output.versionCodeOverride =
-                            (100 * variant.versionCode + versionCodes[abi]!!).plus(5000000)
-                    } else {
-                        return@forEach
-                    }
-                }
-        } else {
-            val versionCodes =
-                mapOf("armeabi-v7a" to 4, "arm64-v8a" to 4, "universal" to 4)
-
-            variant.outputs
-                .map { it as com.android.build.gradle.internal.api.ApkVariantOutputImpl }
-                .forEach { output ->
-                    val abi = if (output.getFilter("ABI") != null)
-                        output.getFilter("ABI")
-                    else
-                        "universal"
-
-                    output.outputFileName = "v2m_${variant.versionName}_${abi}.apk"
-                    if (versionCodes.containsKey(abi)) {
-                        output.versionCodeOverride =
-                            (1000000 * versionCodes[abi]!!).plus(variant.versionCode)
-                    } else {
-                        return@forEach
-                    }
-                }
-        }
+        variant.outputs
+            .map { it as com.android.build.gradle.internal.api.ApkVariantOutputImpl }
+            .forEach { output ->
+                val abi = output.getFilter("ABI") ?: "universal"
+                output.outputFileName = "v2m_${variant.versionName}_${abi}.apk"
+                val abiIndex = abiIndexes[abi] ?: return@forEach
+                output.versionCodeOverride = 6_000_000 + 100 * variant.versionCode + abiIndex
+            }
     }
 
     buildFeatures {
@@ -272,9 +238,8 @@ dependencies {
     coreLibraryDesugaring(libs.desugar.jdk.libs)
 
     // Firebase
-    "playstoreImplementation"(platform("com.google.firebase:firebase-bom:33.1.2"))
-    "playstoreImplementation"("com.google.firebase:firebase-messaging-ktx")
-    "playstoreImplementation"("com.google.firebase:firebase-analytics-ktx")
+    "githubImplementation"(platform("com.google.firebase:firebase-bom:33.1.2"))
+    "githubImplementation"("com.google.firebase:firebase-messaging-ktx")
 
     // Media3 (ExoPlayer) برای پخش فیلم، سریال و زیرنویس در بخش Films
     val media3Version = "1.4.1"
